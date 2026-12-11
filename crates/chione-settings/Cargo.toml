@@ -12,3 +12,7 @@ chione-sensors = { path = "../chione-sensors" }
 # Só a janela de "abrir arquivo" do Windows, para importar fundos.
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_Controls_Dialogs"] }
 eframe = { version = "0.38.0", default-features = false, features = ["glow", "default_fonts"] }
+
+[build-dependencies]
+# Grava ícone, empresa, produto e versão nas propriedades do .exe.
+winresource = "0.1"

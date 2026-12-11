@@ -25,3 +25,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[build-dependencies]
+# Grava ícone, empresa, produto e versão nas propriedades do .exe.
+winresource = "0.1"

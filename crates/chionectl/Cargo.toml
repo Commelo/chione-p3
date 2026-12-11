@@ -10,3 +10,7 @@ chione-hid = { path = "../chione-hid" }
 chione-proto = { path = "../chione-proto" }
 chione-render = { path = "../chione-render" }
 chione-sensors = { path = "../chione-sensors" }
+
+[build-dependencies]
+# Grava ícone, empresa, produto e versão nas propriedades do .exe.
+winresource = "0.1"
