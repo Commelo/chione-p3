@@ -5,11 +5,14 @@ use std::collections::HashMap;
 use fontdue::{Font, FontSettings, Metrics};
 use image::RgbImage;
 
+use crate::icons::Icon;
+
 /// A fonte Outfit vai dentro do executável (licença em `assets/fonts/OFL.txt`).
 const FONT_BYTES: &[u8] = include_bytes!("../../../assets/fonts/Outfit-Bold.ttf");
 
-/// O display mostra no máximo 4 sensores de cada vez.
-pub const MAX_LINES: usize = 4;
+/// O máximo de sensores na tela, no layout que mais comporta. Cada layout
+/// tem o seu limite em [`Layout::capacity`].
+pub const MAX_LINES: usize = 6;
 pub const MIN_FONT_SIZE: u32 = 12;
 pub const MAX_FONT_SIZE: u32 = 64;
 /// Limites do tamanho do nome do sensor, quando o usuário escolhe um.
@@ -45,10 +48,66 @@ pub enum Layout {
     Grid,
     /// Só o primeiro sensor, bem grande.
     Large,
+    /// Só ícones: o ícone à esquerda do valor, um sensor por linha.
+    IconRows,
+    /// Só ícones: o ícone em cima do valor.
+    IconStack,
+    /// Ícone e texto: ícone grande à esquerda, nome pequeno sobre o valor.
+    IconSide,
+    /// Ícone e texto: ícone, nome e valor na mesma linha.
+    IconLine,
+    /// Ícone e texto: dois por linha, ícone e nome em cima do valor.
+    IconGrid,
+    /// Só ícones: só o primeiro sensor, bem grande, com o ícone em cima.
+    IconLarge,
+    /// Ícone e texto: só o primeiro sensor, bem grande.
+    BothLarge,
+}
+
+/// O que cada sensor mostra além do valor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// O nome do sensor.
+    Text,
+    /// O ícone da peça.
+    Icons,
+    /// O ícone e um texto.
+    Both,
 }
 
 impl Layout {
-    pub const ALL: [Layout; 4] = [Layout::Compact, Layout::List, Layout::Grid, Layout::Large];
+    pub const ALL: [Layout; 11] = [
+        Layout::Compact,
+        Layout::List,
+        Layout::Grid,
+        Layout::Large,
+        Layout::IconRows,
+        Layout::IconStack,
+        Layout::IconSide,
+        Layout::IconLine,
+        Layout::IconGrid,
+        Layout::IconLarge,
+        Layout::BothLarge,
+    ];
+
+    /// A que modo o layout pertence.
+    pub fn mode(self) -> Mode {
+        match self {
+            Layout::Compact | Layout::List | Layout::Grid | Layout::Large => Mode::Text,
+            Layout::IconRows | Layout::IconStack | Layout::IconLarge => Mode::Icons,
+            Layout::IconSide | Layout::IconLine | Layout::IconGrid | Layout::BothLarge => Mode::Both,
+        }
+    }
+
+    /// Quantos sensores o layout mostra.
+    pub fn capacity(self) -> usize {
+        match self {
+            Layout::Large | Layout::IconLarge | Layout::BothLarge => 1,
+            Layout::IconStack | Layout::IconSide => 3,
+            Layout::Compact | Layout::List | Layout::Grid | Layout::IconGrid | Layout::IconLine => 4,
+            Layout::IconRows => 6,
+        }
+    }
 
     /// O nome usado no arquivo de configuração.
     pub fn name(self) -> &'static str {
@@ -57,6 +116,13 @@ impl Layout {
             Layout::List => "list",
             Layout::Grid => "grid",
             Layout::Large => "large",
+            Layout::IconRows => "icon-rows",
+            Layout::IconStack => "icon-stack",
+            Layout::IconSide => "both-side",
+            Layout::IconLine => "both-line",
+            Layout::IconGrid => "both-grid",
+            Layout::IconLarge => "icon-large",
+            Layout::BothLarge => "both-large",
         }
     }
 
@@ -109,6 +175,9 @@ pub struct OverlayLine {
     pub label: String,
     pub text: String,
     pub color: [u8; 3],
+    /// O ícone da peça, desenhado nos layouts com ícone. Sem ele, o espaço
+    /// do ícone não é ocupado.
+    pub icon: Option<Icon>,
     /// O que esta linha tem de diferente do padrão do overlay.
     pub style: LineStyle,
 }
@@ -172,6 +241,46 @@ struct Look {
     label_color: [u8; 3],
 }
 
+/// As medidas de uma linha com ícone, já no tamanho em que será desenhada.
+struct IconRow {
+    layout: Layout,
+    /// Tamanho do valor.
+    value: f32,
+    /// Tamanho do texto ao lado do ícone; zero nos layouts só de ícone.
+    label: f32,
+    /// Lado do ícone.
+    icon: f32,
+    /// Espaço entre o ícone e o texto.
+    gap: f32,
+}
+
+impl IconRow {
+    /// As medidas para o tamanho do sensor multiplicado por `scale`.
+    fn new(layout: Layout, look: &Look, scale: f32) -> Self {
+        let value = (look.size * scale).max(MIN_FIT_SIZE);
+        // O tamanho de nome escolhido pelo usuário encolhe junto.
+        let chosen = look.chosen_label.map(|label| (label * scale).max(MIN_FIT_SIZE));
+        let (label, icon, gap) = match layout {
+            Layout::IconStack => (0.0, value * 0.8, 0.0),
+            Layout::IconSide => {
+                let label = chosen.unwrap_or((value * 0.42).floor().max(MIN_FIT_SIZE));
+                (label, (label + value).min(value * 1.05), value * 0.22)
+            }
+            Layout::IconLine => (chosen.unwrap_or(value), value * 0.85, value * 0.22),
+            _ => (0.0, value * 0.85, value * 0.25),
+        };
+        IconRow { layout, value, label, icon, gap }
+    }
+
+    fn height(&self) -> i32 {
+        match self.layout {
+            Layout::IconStack => (self.icon + 2.0 + self.value + 4.0) as i32,
+            Layout::IconSide => (self.label + 2.0 + self.value + 4.0) as i32,
+            _ => (self.value.max(self.label) + 6.0) as i32,
+        }
+    }
+}
+
 /// Desenha o overlay. Guarda as letras já desenhadas, porque os mesmos
 /// poucos caracteres se repetem em todos os quadros.
 pub struct Painter {
@@ -182,6 +291,8 @@ pub struct Painter {
     font_paths: Vec<String>,
     /// Letras prontas, por fonte, caractere e tamanho.
     glyphs: HashMap<(usize, char, u32), (Metrics, Vec<u8>)>,
+    /// Ícones prontos, por ícone e lado em pixels.
+    icons: HashMap<(Icon, usize), Vec<u8>>,
     /// O fundo do desenho em andamento.
     backdrop: Backdrop,
 }
@@ -203,6 +314,7 @@ impl Painter {
             fonts: vec![(String::new(), font)],
             font_paths: Vec::new(),
             glyphs: HashMap::new(),
+            icons: HashMap::new(),
             backdrop: Backdrop::default(),
         }
     }
@@ -258,7 +370,7 @@ impl Painter {
     }
 
     pub fn draw(&mut self, image: &mut RgbImage, overlay: &Overlay) {
-        let lines = &overlay.lines[..overlay.lines.len().min(MAX_LINES)];
+        let lines = &overlay.lines[..overlay.lines.len().min(overlay.layout.capacity())];
         if lines.is_empty() {
             return;
         }
@@ -289,8 +401,200 @@ impl Painter {
                     self.card(image, rect, line, look, label_size, Layout::Grid);
                 }
             }
+            Layout::IconGrid => {
+                let w = (SIZE - 2 * GRID_MARGIN - PAD) / 2;
+                for (index, (line, look)) in lines.iter().zip(looks).enumerate() {
+                    let (row, col) = ((index / 2) as i32, (index % 2) as i32);
+                    let rect =
+                        Rect { x: GRID_MARGIN + col * (w + PAD), y: GRID_MARGIN + row * (w + PAD), w, h: w };
+                    self.icon_cell(image, rect, line, Look { size: look.size.max(14.0), ..look });
+                }
+            }
+            layout @ (Layout::IconLarge | Layout::BothLarge) => self.icon_large(image, &lines[0], looks[0], layout),
+            layout @ (Layout::IconRows | Layout::IconStack | Layout::IconSide | Layout::IconLine) => {
+                self.icon_column(image, lines, &looks, layout)
+            }
             layout => self.column(image, lines, looks, layout),
         }
+    }
+
+    /// Os layouts de coluna com ícone: uma linha (ou bloco) por sensor,
+    /// centralizada.
+    fn icon_column(&mut self, image: &mut RgbImage, lines: &[OverlayLine], looks: &[Look], layout: Layout) {
+        /// Espaço entre uma linha e a próxima.
+        const GAP: i32 = 6;
+        let count = lines.len() as i32;
+        let radius = (SIZE / 2 - PAD) as f32;
+        // Todas as linhas usam a mesma escala, para ficarem do mesmo tamanho:
+        // ela diminui até a coluna caber na altura e cada linha caber na
+        // largura que a tela redonda tem naquele ponto.
+        let mut scale = 1.0f32;
+        let (rows, top) = loop {
+            let rows: Vec<IconRow> = looks.iter().map(|look| IconRow::new(layout, look, scale)).collect();
+            let total = rows.iter().map(IconRow::height).sum::<i32>() + GAP * (count - 1);
+            let top = (SIZE - total) / 2;
+            let mut fits = total <= COLUMN_MAX_HEIGHT;
+            let mut y = top;
+            for ((row, line), look) in rows.iter().zip(lines).zip(looks) {
+                // O ponto da linha mais longe do centro da tela.
+                let far = (y - SIZE / 2).abs().max((y + row.height() - SIZE / 2).abs()) as f32;
+                let room = 2.0 * (radius * radius - far * far).max(0.0).sqrt() - 8.0;
+                fits &= self.icon_row_width(row, line, look) <= room;
+                y += row.height() + GAP;
+            }
+            if fits || scale <= 0.3 {
+                break (rows, top);
+            }
+            scale -= 0.02;
+        };
+
+        let mut y = top;
+        for ((row, line), look) in rows.iter().zip(lines).zip(looks) {
+            let height = row.height();
+            self.icon_row(image, row, line, look, y, height);
+            y += height + GAP;
+        }
+    }
+
+    /// A largura do conteúdo de uma linha com ícone.
+    fn icon_row_width(&mut self, row: &IconRow, line: &OverlayLine, look: &Look) -> f32 {
+        let icon = if line.icon.is_some() { row.icon } else { 0.0 };
+        let value = self.text_width(look.font, &line.text, row.value);
+        let label = if row.label > 0.0 { self.text_width(look.label_font, &line.label, row.label) } else { 0.0 };
+        let gap = |after: f32| if icon > 0.0 && after > 0.0 { row.gap } else { 0.0 };
+        match row.layout {
+            Layout::IconStack => icon.max(value),
+            Layout::IconSide => icon + gap(label.max(value)) + label.max(value),
+            Layout::IconLine => {
+                let between = if label > 0.0 { row.gap } else { 0.0 };
+                icon + gap(label + value) + label + between + value
+            }
+            _ => icon + gap(value) + value,
+        }
+    }
+
+    /// Desenha uma linha com ícone, centrada na tela, com o topo em `y`.
+    fn icon_row(&mut self, image: &mut RgbImage, row: &IconRow, line: &OverlayLine, look: &Look, y: i32, height: i32) {
+        let width = self.icon_row_width(row, line, look);
+        let left = (SIZE as f32 - width) / 2.0;
+        let (top, middle) = (y as f32, y as f32 + height as f32 / 2.0);
+        if let Some(keep) = self.backdrop.keep() {
+            let plate = Rect { x: left as i32 - 10, y, w: width as i32 + 20, h: height };
+            darken(image, plate, RADIUS, keep);
+        }
+        let icon = if line.icon.is_some() { row.icon } else { 0.0 };
+        let after = |content: f32| if icon > 0.0 && content > 0.0 { icon + row.gap } else { icon };
+        let value_width = self.text_width(look.font, &line.text, row.value);
+        let label_width =
+            if row.label > 0.0 { self.text_width(look.label_font, &line.label, row.label) } else { 0.0 };
+        match row.layout {
+            Layout::IconStack => {
+                let center = SIZE as f32 / 2.0;
+                if let Some(kind) = line.icon {
+                    self.icon(image, kind, icon, center - icon / 2.0, top + 1.0 + icon / 2.0, look.label_color);
+                }
+                let value_middle = top + 1.0 + row.icon + 2.0 + row.value / 2.0;
+                self.centered(image, look.font, &line.text, row.value, center, value_middle, line.color);
+            }
+            Layout::IconSide => {
+                if let Some(kind) = line.icon {
+                    self.icon(image, kind, icon, left, middle, look.label_color);
+                }
+                let text_left = left + after(label_width.max(value_width));
+                self.text(image, look.label_font, &line.label, row.label, text_left, top + 1.0 + row.label / 2.0, look.label_color);
+                let value_middle = top + 1.0 + row.label + 2.0 + row.value / 2.0;
+                self.text(image, look.font, &line.text, row.value, text_left, value_middle, line.color);
+            }
+            Layout::IconLine => {
+                if let Some(kind) = line.icon {
+                    self.icon(image, kind, icon, left, middle, look.label_color);
+                }
+                let text_left = left + after(label_width + value_width);
+                self.text(image, look.label_font, &line.label, row.label, text_left, middle, look.label_color);
+                let between = if label_width > 0.0 { row.gap } else { 0.0 };
+                self.text(image, look.font, &line.text, row.value, text_left + label_width + between, middle, line.color);
+            }
+            _ => {
+                if let Some(kind) = line.icon {
+                    self.icon(image, kind, icon, left, middle, look.label_color);
+                }
+                self.text(image, look.font, &line.text, row.value, left + after(value_width), middle, line.color);
+            }
+        }
+    }
+
+    /// Um sensor só, bem grande: em cima o ícone (com o texto ao lado, no
+    /// layout de ícone e texto) e embaixo o valor.
+    fn icon_large(&mut self, image: &mut RgbImage, line: &OverlayLine, look: Look, layout: Layout) {
+        let h = 132;
+        let rect = Rect { x: PAD, y: (SIZE - h) / 2, w: SIZE - 2 * PAD, h };
+        if let Some(keep) = self.backdrop.keep() {
+            darken(image, rect, RADIUS, keep);
+        }
+        let center = SIZE as f32 / 2.0;
+        let inner = (rect.w - 24) as f32;
+        let with_text = layout == Layout::BothLarge && !line.label.is_empty();
+        let value_size = self.fit(look.font, &line.text, inner, (look.size * 2.4).floor().min(64.0));
+        // Sem texto ao lado, o ícone cresce para ocupar o lugar dele.
+        let wanted = look.chosen_label.unwrap_or((look.size * 0.8).floor().clamp(12.0, 26.0));
+        let icon = match (line.icon.is_some(), with_text) {
+            (false, _) => 0.0,
+            (true, true) => wanted + 6.0,
+            (true, false) => (look.size * 1.2).clamp(30.0, 48.0),
+        };
+        let gap = if icon > 0.0 && with_text { 8.0 } else { 0.0 };
+        let label_size =
+            if with_text { self.fit(look.label_font, &line.label, (inner - icon - gap).max(0.0), wanted) } else { 0.0 };
+        let label_width = if with_text { self.text_width(look.label_font, &line.label, label_size) } else { 0.0 };
+        let header = icon.max(label_size);
+        // O conjunto fica centrado na altura do cartão.
+        let total = header + 8.0 + value_size;
+        let top = rect.y as f32 + (h as f32 - total) / 2.0;
+        let left = center - (icon + gap + label_width) / 2.0;
+        if let Some(kind) = line.icon {
+            self.icon(image, kind, icon, left, top + header / 2.0, look.label_color);
+        }
+        if with_text {
+            self.text(image, look.label_font, &line.label, label_size, left + icon + gap, top + header / 2.0, look.label_color);
+        }
+        self.centered(image, look.font, &line.text, value_size, center, top + header + 8.0 + value_size / 2.0, line.color);
+    }
+
+    /// Uma célula da grade com ícone: ícone e nome em cima, valor embaixo.
+    fn icon_cell(&mut self, image: &mut RgbImage, rect: Rect, line: &OverlayLine, look: Look) {
+        if let Some(keep) = self.backdrop.keep() {
+            darken(image, rect, RADIUS, keep);
+        }
+        let center = rect.x as f32 + rect.w as f32 / 2.0;
+        let inner = (rect.w - 10) as f32;
+        let (top, height) = (rect.y as f32, rect.h as f32);
+        let wanted = look.chosen_label.map_or((look.size * 0.5).floor().clamp(10.0, 18.0), |chosen| chosen.min(22.0));
+        let icon = if line.icon.is_some() { wanted + 4.0 } else { 0.0 };
+        let gap = if icon > 0.0 && !line.label.is_empty() { 5.0 } else { 0.0 };
+        let label_size = self.fit(look.label_font, &line.label, (inner - icon - gap).max(0.0), wanted);
+        let label_width = self.text_width(look.label_font, &line.label, label_size);
+        let left = center - (icon + gap + label_width) / 2.0;
+        if let Some(kind) = line.icon {
+            self.icon(image, kind, icon, left, top + 20.0, look.label_color);
+        }
+        self.text(image, look.label_font, &line.label, label_size, left + icon + gap, top + 20.0, look.label_color);
+        let value_size = self.fit(look.font, &line.text, inner, (look.size * 1.1).floor().min(height * 0.42));
+        self.centered(image, look.font, &line.text, value_size, center, top + height * 0.64, line.color);
+    }
+
+    /// Desenha um ícone quadrado de lado `size`, a partir de `left`, com o
+    /// meio na altura `middle`. Sem cartão, ganha o mesmo contorno do texto.
+    fn icon(&mut self, image: &mut RgbImage, icon: Icon, size: f32, left: f32, middle: f32, color: [u8; 3]) {
+        let side = size.round().max(6.0) as usize;
+        let outline = self.backdrop == Backdrop::None;
+        let mask = self.icons.entry((icon, side)).or_insert_with(|| icon.mask(side));
+        let (x, y) = (left.round() as i32, (middle - side as f32 / 2.0).round() as i32);
+        if outline {
+            for (dx, dy) in OUTLINE_OFFSETS {
+                blend_glyph(image, x + dx, y + dy, side, mask, [0, 0, 0]);
+            }
+        }
+        blend_glyph(image, x, y, side, mask, color);
     }
 
     /// Compacto e lista: uma coluna centralizada, com a largura do maior texto.
@@ -423,7 +727,8 @@ impl Painter {
                 self.text(image, label_font, &line.label, label_size, left, middle, label_color);
                 self.text(image, font, &line.text, value_size, left + label_width + gap, middle, line.color);
             }
-            Layout::Compact => {
+            // Os layouts com ícone não passam por aqui; o compacto é o padrão.
+            _ => {
                 let value_size = self.fit(font, &line.text, inner, size);
                 let label_height = label_size + 6.0;
                 self.centered(image, label_font, &line.label, label_size, center, top + label_height / 2.0 + 1.0, label_color);

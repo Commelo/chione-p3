@@ -22,7 +22,7 @@ use chione_proto::{DisplayState, Lighting, Rotation};
 use chione_sensors::lhm::{self, LhmEvent};
 use chione_sensors::{Reading, Sensors};
 use tray_icon::menu::MenuEvent;
-use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
+use tray_icon::{Icon, MouseButton, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetMessageW, PostQuitMessage, SetTimer, TranslateMessage, MSG,
 };
@@ -73,6 +73,10 @@ struct App {
     /// Pedido de gravação na memória do display e o resultado dele.
     store_path: PathBuf,
     store_result_path: PathBuf,
+    /// Onde fica anotado o que está gravado no display, e o arquivo cuja
+    /// gravação está em andamento.
+    stored_path: PathBuf,
+    storing: Option<PathBuf>,
     /// Se o arquivo de leituras está sendo escrito.
     sharing: bool,
     /// Garante que só este app fala com o display. Fica vazio por um
@@ -125,6 +129,8 @@ fn run() -> Result<()> {
     menu.set_backgrounds(&backgrounds::list(&backgrounds_dir))?;
     let tray = TrayIconBuilder::new()
         .with_menu(Box::new(menu.menu.clone()))
+        // O menu fica no botão direito; dois cliques abrem a janela.
+        .with_menu_on_left_click(false)
         .with_tooltip(APP_NAME)
         .with_icon(app_icon()?)
         .build()?;
@@ -147,6 +153,8 @@ fn run() -> Result<()> {
         scan_path: data_dir.join(chione_config::SCAN_FILE),
         store_path: data_dir.join(chione_config::STORE_FILE),
         store_result_path: data_dir.join(chione_config::STORE_RESULT_FILE),
+        stored_path: data_dir.join(chione_config::STORED_FILE),
+        storing: None,
         sharing: false,
         instance: Some(instance),
     };
@@ -185,6 +193,11 @@ impl App {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
 
+                while let Ok(event) = TrayIconEvent::receiver().try_recv() {
+                    if matches!(event, TrayIconEvent::DoubleClick { button: MouseButton::Left, .. }) {
+                        self.open_settings();
+                    }
+                }
                 while let Ok(event) = MenuEvent::receiver().try_recv() {
                     match self.menu.action(event.id.0.as_str()) {
                         Some(Action::Quit) => PostQuitMessage(0),
@@ -229,6 +242,7 @@ impl App {
         let _ = std::fs::remove_file(&self.store_path);
         let path = PathBuf::from(asked.trim());
         log::write(&format!("gravação na memória do display pedida: {}", path.display()));
+        self.storing = Some(path.clone());
         self.device.send(Command::Store(path));
     }
 
@@ -475,10 +489,14 @@ impl App {
             }
             Event::Stored(frames) => {
                 log::write(&format!("gravado na memória do display: {frames} quadros"));
+                if let Some(path) = self.storing.take() {
+                    let _ = std::fs::write(&self.stored_path, path.to_string_lossy().as_bytes());
+                }
                 self.answer_store(chione_config::STORE_OK);
             }
             Event::StoreFailed(reason) => {
                 log::write(&format!("gravação na memória do display falhou: {reason}"));
+                self.storing = None;
                 self.answer_store(&reason);
             }
         }
@@ -647,18 +665,10 @@ fn source_spec(source: &SourceConfig) -> SourceSpec {
     }
 }
 
-/// Desenha o ícone do app: um anel claro em fundo transparente.
+/// O ícone do app na bandeja, gerado por `scripts/icone.py`.
 fn app_icon() -> Result<Icon> {
     const SIZE: u32 = 32;
-    let center = (SIZE as f32 - 1.0) / 2.0;
-    let mut rgba = Vec::with_capacity((SIZE * SIZE * 4) as usize);
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            let distance = ((x as f32 - center).powi(2) + (y as f32 - center).powi(2)).sqrt();
-            let in_ring = (9.0..=14.0).contains(&distance);
-            rgba.extend_from_slice(if in_ring { &[70, 200, 255, 255] } else { &[0, 0, 0, 0] });
-        }
-    }
+    let rgba = include_bytes!("../../../assets/icone-32.rgba").to_vec();
     Ok(Icon::from_rgba(rgba, SIZE, SIZE)?)
 }
 

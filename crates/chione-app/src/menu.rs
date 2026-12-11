@@ -24,11 +24,18 @@ const SOLID_COLORS: [(&str, [u8; 3]); 6] = [
     ("Verde", [15, 110, 60]),
     ("Cinza", [90, 90, 90]),
 ];
-const LAYOUTS: [(Layout, &str); 4] = [
-    (Layout::Compact, "Compacto"),
-    (Layout::List, "Lista"),
-    (Layout::Grid, "Grade"),
-    (Layout::Large, "Grande (só o primeiro sensor)"),
+const LAYOUTS: [(Layout, &str); 11] = [
+    (Layout::Compact, "Texto: compacto"),
+    (Layout::List, "Texto: lista"),
+    (Layout::Grid, "Texto: grade"),
+    (Layout::Large, "Texto: grande (só o primeiro sensor)"),
+    (Layout::IconRows, "Ícones: ao lado do valor"),
+    (Layout::IconStack, "Ícones: em cima do valor"),
+    (Layout::IconLarge, "Ícones: grande (só o primeiro sensor)"),
+    (Layout::IconSide, "Ícone e texto: em bloco"),
+    (Layout::IconLine, "Ícone e texto: em linha"),
+    (Layout::IconGrid, "Ícone e texto: grade"),
+    (Layout::BothLarge, "Ícone e texto: grande (só o primeiro sensor)"),
 ];
 const BACKDROPS: [(Backdrop, &str); 3] = [
     (Backdrop::None, "Sem fundo (texto com contorno)"),
@@ -446,10 +453,8 @@ impl AppMenu {
 
         // Agrupa por peça, mantendo a ordem em que cada uma aparece.
         let mut groups: Vec<(&str, Vec<&LhmSensor>)> = Vec::new();
-        let listed = |sensor: &&LhmSensor| match chosen {
-            Some(ids) => ids.contains(&sensor.full_id()),
-            None => sensor.in_menu(),
-        };
+        // Só os que o usuário marcou "No menu" na janela.
+        let listed = |sensor: &&LhmSensor| chosen.is_some_and(|ids| ids.contains(&sensor.full_id()));
         for sensor in catalog.iter().filter(listed) {
             match groups.iter_mut().find(|(hardware, _)| *hardware == sensor.hardware) {
                 Some((_, sensors)) => sensors.push(sensor),

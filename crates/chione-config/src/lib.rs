@@ -125,8 +125,8 @@ pub struct OverlayConfig {
     /// "Procurar sensores" também sonda fonte, bateria (onde aparece nobreak),
     /// medidor de potência e controladoras.
     pub scan_extras: bool,
-    /// Quais sensores avançados aparecem no menu da bandeja. Sem este campo
-    /// o app escolhe sozinho os mais comuns.
+    /// Quais sensores avançados aparecem no menu da bandeja: só os que o
+    /// usuário marcou na janela. Sem este campo, nenhum.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub menu_sensors: Option<Vec<String>>,
     /// Nomes trocados pelo usuário, por identificador de sensor. Fica no fim
@@ -160,6 +160,10 @@ pub struct SensorStyle {
     /// Faixas de cor só deste sensor, no lugar de `color_by_value`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ranges: Option<Ranges>,
+    /// O ícone escolhido para o sensor, pelo nome; "none" tira o ícone.
+    /// Sem escolha, o app decide pela peça.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
 }
 
 /// A partir de que valor a cor muda. Abaixo de `warn` vale a cor do valor.
@@ -212,14 +216,27 @@ impl Ranges {
     }
 }
 
+/// Os layouts do texto dos sensores: o nome no arquivo e quantos sensores
+/// cada um mostra. Os "icon-" trocam o nome do sensor por um ícone; os
+/// "both-" mostram ícone e texto.
+pub const LAYOUTS: [(&str, usize); 11] = [
+    ("compact", 4),
+    ("list", 4),
+    ("grid", 4),
+    ("large", 1),
+    ("icon-rows", 6),
+    ("icon-stack", 3),
+    ("both-side", 3),
+    ("both-line", 4),
+    ("both-grid", 4),
+    ("icon-large", 1),
+    ("both-large", 1),
+];
+
 impl OverlayConfig {
     /// Quantos sensores o layout escolhido mostra.
     pub fn capacity(&self) -> usize {
-        if self.layout == "large" {
-            1
-        } else {
-            4
-        }
+        LAYOUTS.iter().find(|(name, _)| *name == self.layout).map_or(4, |(_, capacity)| *capacity)
     }
 
     /// Os sensores que aparecem na tela: os primeiros da lista, até onde o
@@ -369,6 +386,12 @@ pub const STORE_FILE: &str = "gravar-memoria";
 /// o motivo da falha.
 pub const STORE_RESULT_FILE: &str = "gravar-memoria-resultado";
 
+/// Arquivo em que o app da bandeja anota o caminho do último fundo que
+/// gravou na memória do display, para a janela marcar qual é. O display
+/// não informa o que tem gravado; uma gravação feita por outro programa
+/// não aparece aqui.
+pub const STORED_FILE: &str = "gravado-na-memoria";
+
 /// O que o app escreve em [`STORE_RESULT_FILE`] quando a gravação dá certo.
 pub const STORE_OK: &str = "ok";
 
@@ -421,7 +444,7 @@ impl Config {
         if !["stored", "factory", "freeze"].contains(&self.display.on_exit.as_str()) {
             self.display.on_exit = DisplayConfig::default().on_exit;
         }
-        if !["compact", "list", "grid", "large"].contains(&self.overlay.layout.as_str()) {
+        if !LAYOUTS.iter().any(|(name, _)| *name == self.overlay.layout) {
             self.overlay.layout = OverlayConfig::default().layout;
         }
         if !["none", "light", "dark"].contains(&self.overlay.backdrop.as_str()) {

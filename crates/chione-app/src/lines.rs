@@ -7,16 +7,31 @@
 #![allow(dead_code)]
 
 use chione_config::OverlayConfig;
-use chione_render::overlay::{Backdrop, Layout, LineStyle, Overlay, OverlayLine};
+use chione_render::icons::Icon;
+use chione_render::overlay::{Backdrop, Layout, LineStyle, Mode, Overlay, OverlayLine};
 use chione_sensors::{Kind, Reading};
 
 /// Uma leitura com o nome, a cor e a aparência que a configuração define
 /// para o sensor dela.
 pub fn line(config: &OverlayConfig, reading: &Reading) -> OverlayLine {
     let style = config.styles.get(&reading.id);
-    OverlayLine {
+    let both = Layout::from_name(&config.layout).unwrap_or_default().mode() == Mode::Both;
+    let label = match config.labels.get(&reading.id) {
         // O nome trocado pelo usuário vale mais que o padrão.
-        label: config.labels.get(&reading.id).cloned().unwrap_or_else(|| reading.label.clone()),
+        Some(custom) => custom.clone(),
+        // Ao lado do ícone, que já mostra a peça, o texto diz a medida.
+        None if both => measure_label(&reading.id, reading.kind, &reading.label).to_string(),
+        None => reading.label.clone(),
+    };
+    let icon = match style.and_then(|style| style.icon.as_deref()) {
+        Some(NO_ICON) => None,
+        chosen => Some(
+            chosen.and_then(Icon::from_name).unwrap_or_else(|| auto_icon(&reading.id, reading.kind, &reading.label)),
+        ),
+    };
+    OverlayLine {
+        label,
+        icon,
         text: reading.text.clone(),
         color: config.value_color(&reading.id, reading.value, limits(config, reading.kind)),
         style: style.map_or_else(LineStyle::default, |style| LineStyle {
@@ -26,6 +41,47 @@ pub fn line(config: &OverlayConfig, reading: &Reading) -> OverlayLine {
             label_size: style.label_size,
             label_color: style.label_color,
         }),
+    }
+}
+
+/// O valor de `SensorStyle::icon` que tira o ícone do sensor.
+pub const NO_ICON: &str = "none";
+
+/// O ícone que o app escolhe para um sensor: a peça a que ele pertence,
+/// tirada do identificador; sem peça clara, o tipo da medida.
+pub fn auto_icon(id: &str, kind: Kind, label: &str) -> Icon {
+    let id = id.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|word| id.contains(word));
+    if kind == Kind::Fan && label.to_lowercase().contains("pump") {
+        Icon::Pump
+    } else if has(&["gpu", "vram"]) {
+        Icon::Gpu
+    } else if has(&["cpu"]) {
+        Icon::Cpu
+    } else if has(&["ram", "memory"]) {
+        Icon::Ram
+    } else if has(&["nvme", "hdd", "ssd", "storage"]) {
+        Icon::Disk
+    } else {
+        match kind {
+            Kind::Fan => Icon::Fan,
+            Kind::Temperature => Icon::Temperature,
+            Kind::Power => Icon::Power,
+            _ if has(&["lpc", "motherboard", "superio"]) => Icon::Board,
+            _ => Icon::Gauge,
+        }
+    }
+}
+
+/// O texto padrão ao lado do ícone: a medida, já que a peça está no ícone.
+pub fn measure_label<'a>(id: &str, kind: Kind, label: &'a str) -> &'a str {
+    match kind {
+        _ if id.contains("vram") => "VRAM",
+        Kind::Percent => "USO",
+        Kind::Temperature => "TEMP",
+        Kind::Fan => "GIRO",
+        Kind::Power => "CONSUMO",
+        Kind::Other => label,
     }
 }
 
@@ -91,6 +147,48 @@ mod tests {
         let line = encode(&reading());
         assert_eq!(decode(line.trim_end_matches('\n')), Some(reading()));
         assert_eq!(decode("cpu.load\tpercent"), None);
+    }
+
+    #[test]
+    fn config_and_drawing_agree_on_the_layouts() {
+        assert_eq!(chione_config::LAYOUTS.len(), Layout::ALL.len());
+        for (name, capacity) in chione_config::LAYOUTS {
+            let layout = Layout::from_name(name).unwrap_or_else(|| panic!("layout {name} sem desenho"));
+            assert_eq!(layout.capacity(), capacity, "{name}");
+        }
+    }
+
+    #[test]
+    fn icon_and_text_follow_the_mode_and_the_sensor() {
+        let mut config = OverlayConfig::default();
+        // No modo de texto o nome é o do sensor; o ícone vai junto, sem uso.
+        let plain = line(&config, &reading());
+        assert_eq!((plain.label.as_str(), plain.icon), ("CPU", Some(Icon::Cpu)));
+
+        // Com ícone e texto, o texto padrão é a medida.
+        config.layout = "both-line".into();
+        assert_eq!(line(&config, &reading()).label, "USO");
+        // O nome escolhido pelo usuário continua valendo.
+        config.labels.insert("cpu.load".into(), "PROC".into());
+        assert_eq!(line(&config, &reading()).label, "PROC");
+
+        // Cada sensor pode trocar ou tirar o ícone.
+        let style = SensorStyle { icon: Some("fan".into()), ..SensorStyle::default() };
+        config.styles.insert("cpu.load".into(), style);
+        assert_eq!(line(&config, &reading()).icon, Some(Icon::Fan));
+        config.styles.get_mut("cpu.load").unwrap().icon = Some(NO_ICON.into());
+        assert_eq!(line(&config, &reading()).icon, None);
+    }
+
+    #[test]
+    fn the_app_picks_the_icon_by_the_part() {
+        assert_eq!(auto_icon("lhm:/amdcpu/0/temperature/2", Kind::Temperature, "TEMP CPU"), Icon::Cpu);
+        assert_eq!(auto_icon("gpu.vram", Kind::Percent, "VRAM"), Icon::Gpu);
+        assert_eq!(auto_icon("ram.used", Kind::Percent, "RAM"), Icon::Ram);
+        assert_eq!(auto_icon("lhm:/nvme/0/temperature/0", Kind::Temperature, "TEMP SSD"), Icon::Disk);
+        assert_eq!(auto_icon("lhm:/lpc/nct6799d/0/fan/1", Kind::Fan, "FAN #2"), Icon::Fan);
+        assert_eq!(auto_icon("lhm:/lpc/nct6799d/0/fan/6", Kind::Fan, "AIO PUMP"), Icon::Pump);
+        assert_eq!(auto_icon("lhm:/lpc/nct6799d/0/voltage/0", Kind::Other, "VCORE"), Icon::Board);
     }
 
     #[test]

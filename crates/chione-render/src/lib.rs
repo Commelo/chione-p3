@@ -1,5 +1,6 @@
 //! Prepara imagens para o display: carrega, encaixa em 240x240 e converte.
 
+pub mod icons;
 pub mod overlay;
 pub mod source;
 pub mod video;

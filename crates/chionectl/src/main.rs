@@ -36,7 +36,8 @@ Uso: chionectl <comando> [argumentos]
   lhm <seg> <id>...          mostra as leituras dos sensores avançados pedidos
   preview <arquivo> <saída> [layout fundo]
                              grava em PNG a imagem com o texto dos sensores
-                             (layout: compact, list, grid, large; fundo: none, light, dark)
+                             (layout: compact, list, grid, large, icon-rows, icon-stack,
+                             icon-large, both-side, both-line, both-grid, both-large; fundo: none, light, dark)
   calib                      sequência de brilhos para filmar e medir a escala real
 
 Feche outros apps que usem o display antes de rodar.";
@@ -479,13 +480,22 @@ fn lhm(secs: u64, ids: &[&str]) -> Result<()> {
 fn preview(path: &str, out: &str, layout: &str, backdrop: &str) -> Result<()> {
     use chione_render::overlay::{Backdrop, Layout, Overlay, OverlayLine, Painter};
     let mut image = chione_render::load_image(path)?;
+    use chione_render::icons::Icon;
     let lines = [
-        ("CPU", "37%", [255, 255, 255]),
-        ("RAM", "92%", [255, 82, 82]),
-        ("GPU", "64°C", [70, 220, 255]),
-        ("VRAM", "78%", [255, 214, 64]),
+        ("CPU", "37%", [255, 255, 255], Icon::Cpu),
+        ("RAM", "92%", [255, 82, 82], Icon::Ram),
+        ("GPU", "64°C", [70, 220, 255], Icon::Gpu),
+        ("VRAM", "78%", [255, 214, 64], Icon::Gpu),
+        ("FAN", "1200 RPM", [255, 255, 255], Icon::Fan),
+        ("SSD", "41°C", [255, 255, 255], Icon::Disk),
     ]
-    .map(|(label, text, color)| OverlayLine { label: label.into(), text: text.into(), color, ..OverlayLine::default() });
+    .map(|(label, text, color, icon)| OverlayLine {
+        label: label.into(),
+        text: text.into(),
+        color,
+        icon: Some(icon),
+        ..OverlayLine::default()
+    });
     let overlay = Overlay {
         lines: lines.to_vec(),
         layout: Layout::from_name(layout).ok_or("layout desconhecido")?,
