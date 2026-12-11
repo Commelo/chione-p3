@@ -1,0 +1,102 @@
+# Chione P3 (não oficial)
+
+App leve para o display LCD do water cooler GAMDIAS Chione P3 (P3-240U e P3-360U). Fica na bandeja do Windows, mostra uma imagem ou um GIF no display e desenha leituras de sensores por cima.
+
+Este projeto não é da GAMDIAS nem tem ligação com ela. É uma alternativa ao CHIONE CAST, feita por um usuário do cooler.
+
+> **Rascunho.** Este arquivo descreve o estado do código em dezembro de 2026. Ainda não há instalador nem versão publicada.
+
+## O que faz
+
+- Mostra no display uma imagem (PNG, JPEG, WebP), um GIF animado, um vídeo ou uma cor sólida.
+- Desenha até quatro sensores por cima da imagem, em quatro layouts: compacto, lista, grade e grande.
+- Lê sem administrador: uso da CPU, memória em uso, uso, temperatura e memória da placa de vídeo.
+- Com o processo auxiliar (LibreHardwareMonitor), lê os demais sensores do PC: temperatura da CPU, placa-mãe, discos, ventoinhas, potência.
+- Cada sensor pode ter nome, fonte, tamanho, cores e faixas de cor próprios.
+- Controla brilho e rotação do display, limite de quadros por segundo e o que o display mostra depois que o app fecha.
+- Controla a iluminação das ventoinhas e da bomba: segue a placa-mãe ou usa um dos efeitos do cooler.
+- Abre junto com o Windows, se você quiser.
+
+## Requisitos
+
+- Windows 10 ou 11, 64 bits.
+- Cooler GAMDIAS Chione P3 ligado por USB (`1B80:B522`).
+- O CHIONE CAST fechado: os dois programas disputam o display.
+- Para vídeo como fundo: placa de vídeo que decodifique H.264 (o vídeo é decodificado por ela, não pela CPU).
+- Para os sensores avançados: .NET 8 e, para temperatura da CPU e sensores da placa-mãe, o driver [PawnIO](https://github.com/namazso/PawnIO) e o app rodando como administrador.
+
+Só foi testado no Chione P3-240U. As séries Chione M4, P5, M5 e E4 usam outros programas da GAMDIAS e não foram testadas.
+
+## Como usar
+
+O ícone fica na bandeja. Pelo menu dele dá para escolher o fundo, os sensores, o layout, o brilho e a rotação. O item "Configurações..." abre uma janela com prévia do display e todas as opções:
+
+- **Geral:** display, texto dos sensores, fontes, cores e faixas de cor gerais.
+- **Sensores:** quais aparecem e em que ordem, nome de cada um, aparência e faixas próprias, quais entram no menu da bandeja, busca de sensores.
+- **Fundos:** imagens e GIFs da pasta de fundos, importar arquivo, cor sólida.
+- **Iluminação:** deixar como está, seguir a placa-mãe ou efeito do cooler.
+
+### Vídeo como fundo
+
+O app aceita vídeo em MP4 com H.264, de até 1920x1080 e 60 quadros por segundo. Arquivo fora disso é recusado com um aviso. O som é ignorado. O display aceita cerca de 30 quadros por segundo; de um vídeo mais rápido, os quadros que não cabem são pulados, sem deixar o vídeo lento. Enquanto um vídeo toca, o app usa de 70 a 160 MB de memória; com imagem ou GIF, as bibliotecas de vídeo nem são carregadas.
+
+O layout "Grande" mostra só o primeiro sensor da lista; os outros mostram os quatro primeiros. Sensor escolhido que não cabe no layout fica guardado e não é lido.
+
+### Onde ficam os arquivos
+
+Tudo em `%APPDATA%\ChioneP3`:
+
+| Arquivo | O que é |
+|---|---|
+| `config.toml` | A configuração. Pode ser editada à mão com o app fechado. |
+| `fundos\` | As imagens, os GIFs e os vídeos que aparecem no menu e na janela. |
+| `lhm-sensors.json` | A lista de sensores avançados da última busca. |
+| `chione.log` | O registro do que o app fez. |
+
+### Sensores avançados
+
+O processo auxiliar (`sensorworker`) só roda enquanto um sensor avançado está na tela ou durante uma busca. Ele abre apenas as categorias de hardware dos sensores em uso. "Procurar sensores" sonda CPU, placa de vídeo, placa-mãe, memória e discos; a opção "Incluir fonte, nobreak e controladoras na busca" sonda todo o resto.
+
+## Como compilar
+
+Precisa do [Rust](https://rustup.rs) (com as Build Tools do Visual Studio) e do SDK do .NET 8.
+
+```
+cargo build --release
+dotnet publish sensorworker -c Release -o target\release\sensorworker
+```
+
+Os executáveis saem em `target\release`:
+
+- `chione-app.exe`: o app da bandeja.
+- `chione-settings.exe`: a janela de configurações, aberta pelo app.
+- `chionectl.exe`: ferramenta de linha de comando para diagnóstico (`chionectl` sem argumentos mostra a ajuda).
+- `sensorworker\sensorworker.exe`: o processo auxiliar de sensores.
+
+Para rodar os testes: `cargo test --workspace`.
+
+## Organização do código
+
+| Pasta | Conteúdo |
+|---|---|
+| `crates/chione-proto` | O protocolo USB do display, sem acesso a hardware. |
+| `crates/chione-hid` | A conversa com o display e a thread que mantém a imagem na tela. |
+| `crates/chione-render` | Imagens, GIFs e o desenho dos sensores. |
+| `crates/chione-sensors` | Sensores nativos do Windows e o cliente do processo auxiliar. |
+| `crates/chione-config` | A configuração em TOML e a pasta de fundos. |
+| `crates/chione-app` | O app da bandeja. |
+| `crates/chione-settings` | A janela de configurações. |
+| `crates/chionectl` | A ferramenta de diagnóstico. |
+| `sensorworker` | O processo auxiliar, em C#, com LibreHardwareMonitorLib. |
+
+## Ainda não tem
+
+- Instalador.
+- Gravar imagem na memória do display pela janela (por enquanto só pelo `chionectl store`).
+
+## Licenças
+
+- O código deste projeto está sob a licença MIT; veja `LICENSE`.
+- A fonte Outfit vem com o app sob a SIL Open Font License; veja `assets/fonts/OFL.txt`.
+- O processo auxiliar usa a [LibreHardwareMonitorLib](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor), sob a MPL 2.0.
+- GAMDIAS, Chione e CHIONE CAST são marcas da GAMDIAS. Este projeto não é afiliado a ela.
