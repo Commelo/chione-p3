@@ -1,0 +1,12 @@
+[package]
+name = "chionectl"
+description = "Ferramenta de diagnóstico do display LCD do Chione P3"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+chione-hid = { path = "../chione-hid" }
+chione-proto = { path = "../chione-proto" }
+chione-render = { path = "../chione-render" }
+chione-sensors = { path = "../chione-sensors" }

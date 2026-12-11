@@ -1,0 +1,8 @@
+[package]
+name = "chione-proto"
+description = "Protocolo do display LCD do Chione P3: pacotes, checksum e RGB565, sem acesso a USB"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]

@@ -1,0 +1,12 @@
+[package]
+name = "chione-config"
+description = "Configuração do app do display LCD do Chione P3"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+# Transforma as structs em texto e de volta.
+serde = { version = "1", features = ["derive"] }
+# O formato do arquivo: fácil de ler e de editar à mão.
+toml = "1"

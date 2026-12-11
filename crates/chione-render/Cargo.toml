@@ -1,0 +1,13 @@
+[package]
+name = "chione-render"
+description = "Prepara imagens para o display LCD do Chione P3"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+chione-proto = { path = "../chione-proto" }
+# Só os formatos que o app aceita, para o executável não crescer à toa.
+image = { version = "0.25", default-features = false, features = ["gif", "png", "jpeg", "webp"] }
+# Desenha as letras do overlay a partir de uma fonte TrueType.
+fontdue = "0.9"

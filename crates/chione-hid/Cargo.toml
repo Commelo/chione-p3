@@ -1,0 +1,12 @@
+[package]
+name = "chione-hid"
+description = "Acesso por USB HID ao display LCD do Chione P3"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+chione-proto = { path = "../chione-proto" }
+chione-render = { path = "../chione-render" }
+# Backend "windows-native": HID em Rust puro, sem precisar compilar código C.
+hidapi = { version = "2.6", default-features = false, features = ["windows-native"] }
