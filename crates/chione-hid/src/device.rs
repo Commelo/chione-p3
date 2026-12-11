@@ -6,7 +6,9 @@
 //! display responder lixo.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -77,6 +79,33 @@ pub struct Device {
     commands: Sender<Command>,
     pub events: Receiver<Event>,
     thread: Option<JoinHandle<()>>,
+    /// Fica verdadeiro quando a thread termina, já com o comando de saída enviado.
+    finished: Arc<AtomicBool>,
+}
+
+/// Encerra a thread do display sem precisar do [`Device`].
+///
+/// Serve para o aviso de desligamento do Windows, que chega em um ponto do
+/// programa onde o `Device` não está à mão.
+pub struct Closer {
+    commands: Sender<Command>,
+    finished: Arc<AtomicBool>,
+}
+
+impl Closer {
+    /// Pede para a thread parar e espera, até o limite, ela mandar o comando
+    /// de saída. Devolve `false` se o limite passou antes.
+    pub fn close(&self, limit: Duration) -> bool {
+        let _ = self.commands.send(Command::Quit);
+        let deadline = Instant::now() + limit;
+        while !self.finished.load(Ordering::Acquire) {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        true
+    }
 }
 
 impl Device {
@@ -84,11 +113,20 @@ impl Device {
     pub fn spawn(source: SourceSpec) -> Self {
         let (commands, command_rx) = mpsc::channel();
         let (event_tx, events) = mpsc::channel();
+        let finished = Arc::new(AtomicBool::new(false));
+        let done = finished.clone();
         let thread = thread::Builder::new()
             .name("chione-display".into())
-            .spawn(move || Worker::new(command_rx, event_tx, source).run())
+            .spawn(move || {
+                Worker::new(command_rx, event_tx, source).run();
+                done.store(true, Ordering::Release);
+            })
             .expect("não foi possível criar a thread do display");
-        Device { commands, events, thread: Some(thread) }
+        Device { commands, events, thread: Some(thread), finished }
+    }
+
+    pub fn closer(&self) -> Closer {
+        Closer { commands: self.commands.clone(), finished: self.finished.clone() }
     }
 
     pub fn send(&self, command: Command) {

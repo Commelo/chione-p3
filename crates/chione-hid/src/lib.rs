@@ -6,7 +6,7 @@
 mod device;
 mod display;
 
-pub use device::{Command, Device, Event, SourceSpec};
+pub use device::{Closer, Command, Device, Event, SourceSpec};
 pub use display::{stored_frames, Display};
 pub use hidapi::HidApi;
 

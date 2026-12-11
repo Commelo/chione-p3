@@ -11,6 +11,7 @@ mod instance;
 mod lines;
 mod log;
 mod menu;
+mod session;
 
 use std::path::PathBuf;
 use std::ptr::null_mut;
@@ -37,6 +38,10 @@ const APP_NAME: &str = "Chione P3 Display by Commelo (não oficial)";
 const POLL_MS: u32 = 250;
 /// De quanto em quanto tempo os sensores são lidos.
 const SENSOR_EVERY: Duration = Duration::from_secs(1);
+/// Argumento do atalho: abre o app já mostrando a janela de configuração.
+const OPEN_FLAG: &str = "--janela";
+/// Por quanto tempo vale um pedido de abrir a janela deixado em arquivo.
+const OPEN_VALID: Duration = Duration::from_secs(60);
 
 fn main() {
     if let Err(err) = run() {
@@ -77,34 +82,65 @@ struct App {
     /// gravação está em andamento.
     stored_path: PathBuf,
     storing: Option<PathBuf>,
+    /// Pedido do instalador para gravar um fundo quando o display conectar.
+    first_store_path: PathBuf,
     /// O pedido da janela para abrir com o Windows e o estado que o app informa.
     autostart_path: PathBuf,
     autostart_state_path: PathBuf,
+    /// Pedido, vindo do atalho, para mostrar a janela de configuração.
+    open_path: PathBuf,
     /// Se o arquivo de leituras está sendo escrito.
     sharing: bool,
+    /// Recebe o aviso de desligamento do Windows.
+    _session: Option<session::Watch>,
     /// Garante que só este app fala com o display. Fica vazio por um
     /// instante ao reabrir o app como administrador.
     instance: Option<SingleInstance>,
 }
 
 fn run() -> Result<()> {
-    let Some(instance) = SingleInstance::acquire() else {
+    let data_dir = chione_config::data_dir().ok_or("a pasta de dados do usuário não foi encontrada")?;
+    // Aberto pelo atalho: o pedido fica em arquivo, para valer também
+    // quando quem mostra a janela é outra cópia do app.
+    let wants_window = std::env::args().skip(1).any(|arg| arg == OPEN_FLAG);
+    if wants_window {
+        let _ = std::fs::create_dir_all(&data_dir);
+        let _ = std::fs::write(data_dir.join(chione_config::OPEN_FILE), "1");
+    }
+
+    let Some(mut instance) = SingleInstance::acquire() else {
         // Outro app já está cuidando do display.
         return Ok(());
     };
+    // Sem administrador, o atalho prefere a tarefa agendada, que abre o app
+    // com o privilégio dos sensores avançados e sem o aviso de permissão.
+    if wants_window && !elevate::is_elevated() {
+        drop(instance);
+        if autostart::run_task() {
+            return Ok(());
+        }
+        let Some(again) = SingleInstance::acquire() else { return Ok(()) };
+        instance = again;
+    }
 
-    let data_dir = chione_config::data_dir().ok_or("a pasta de dados do usuário não foi encontrada")?;
     log::init(&data_dir.join("chione.log"));
     log::write("iniciando");
 
     let config_path = data_dir.join("config.toml");
+    let first_run = !config_path.exists();
     let (mut config, warning) = Config::load_or_default(&config_path);
     if let Some(warning) = warning {
         log::write(&warning);
     }
+    // Na primeira vez, o app já abre com o fundo que o instalador trouxe.
+    let first = data_dir.join(chione_config::backgrounds::DIR).join(chione_config::backgrounds::FIRST);
+    if first_run && first.is_file() {
+        config.source = SourceConfig::File { path: first };
+    }
 
     // Um arquivo passado na linha de comando substitui a imagem salva.
-    if let Some(path) = std::env::args_os().nth(1) {
+    let file = std::env::args_os().skip(1).find(|arg| !arg.to_string_lossy().starts_with("--"));
+    if let Some(path) = file {
         config.source = SourceConfig::File { path: PathBuf::from(path) };
     }
 
@@ -124,6 +160,10 @@ fn run() -> Result<()> {
     let catalog = lhm::load_catalog(&catalog_path).unwrap_or_default();
 
     let device = Device::spawn(source_spec(&config.source));
+    let session = session::Watch::new(device.closer());
+    if session.is_none() {
+        log::write("o aviso de desligamento do Windows não será recebido");
+    }
     let mut menu = AppMenu::new(elevated)?;
     menu.set_advanced(&catalog.sensors, config.overlay.menu_sensors.as_deref())?;
     menu.show_autostart(autostart::is_enabled());
@@ -158,9 +198,12 @@ fn run() -> Result<()> {
         store_result_path: data_dir.join(chione_config::STORE_RESULT_FILE),
         stored_path: data_dir.join(chione_config::STORED_FILE),
         storing: None,
+        first_store_path: data_dir.join(chione_config::STORE_ON_CONNECT_FILE),
         autostart_path: data_dir.join(chione_config::AUTOSTART_FILE),
         autostart_state_path: data_dir.join(chione_config::AUTOSTART_STATE_FILE),
+        open_path: data_dir.join(chione_config::OPEN_FILE),
         sharing: false,
+        _session: session,
         instance: Some(instance),
     };
     app.show_config();
@@ -170,6 +213,7 @@ fn run() -> Result<()> {
     // Um pedido antigo da janela não vale; o estado de agora, sim.
     let _ = std::fs::remove_file(&app.autostart_path);
     app.share_autostart();
+    app.answer_window_request();
     app.message_loop();
 
     log::write("encerrando");
@@ -227,6 +271,7 @@ impl App {
                     self.answer_scan_request();
                     self.answer_store_request();
                     self.answer_autostart_request();
+                    self.answer_window_request();
                     self.sample_sensors();
                     self.report_sensors();
                     self.send_overlay();
@@ -244,6 +289,16 @@ impl App {
         }
     }
 
+    /// Mostra a janela de configuração quando o atalho do app pede. Um
+    /// pedido velho, que sobrou de outra vez, é só apagado.
+    fn answer_window_request(&mut self) {
+        let Some(time) = modified(&self.open_path) else { return };
+        let _ = std::fs::remove_file(&self.open_path);
+        if time.elapsed().map_or(true, |age| age < OPEN_VALID) {
+            self.open_settings();
+        }
+    }
+
     /// Manda gravar na memória do display o arquivo pedido pela janela de
     /// configuração. O resultado chega depois, como aviso da thread do display.
     fn answer_store_request(&mut self) {
@@ -251,6 +306,17 @@ impl App {
         let _ = std::fs::remove_file(&self.store_path);
         let path = PathBuf::from(asked.trim());
         log::write(&format!("gravação na memória do display pedida: {}", path.display()));
+        self.storing = Some(path.clone());
+        self.device.send(Command::Store(path));
+    }
+
+    /// Grava na memória do display o fundo que o instalador pediu, agora que
+    /// o display conectou. Vale uma vez: o pedido é apagado ao ser lido.
+    fn answer_first_store(&mut self) {
+        let Ok(asked) = std::fs::read_to_string(&self.first_store_path) else { return };
+        let _ = std::fs::remove_file(&self.first_store_path);
+        let path = PathBuf::from(asked.trim());
+        log::write(&format!("gravação na memória do display pedida pelo instalador: {}", path.display()));
         self.storing = Some(path.clone());
         self.device.send(Command::Store(path));
     }
@@ -495,6 +561,7 @@ impl App {
                 self.show_state(state);
                 self.enforce_config(state);
                 self.send_lighting();
+                self.answer_first_store();
             }
             Event::State(state) => self.show_state(state),
             Event::Disconnected(reason) => {

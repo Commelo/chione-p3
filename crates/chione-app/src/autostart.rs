@@ -53,6 +53,12 @@ pub fn upgrade(elevated: bool) -> Result<bool, String> {
     Ok(true)
 }
 
+/// Abre o app pela tarefa agendada, que já roda como administrador e sem o
+/// aviso de permissão. Devolve `false` se a tarefa não existe ou não abriu.
+pub fn run_task() -> bool {
+    task_exists() && schtasks(&["/run", "/tn", TASK_NAME]).is_ok()
+}
+
 pub fn disable() -> Result<(), String> {
     remove_run_key();
     if task_exists() {

@@ -405,6 +405,14 @@ pub const AUTOSTART_FILE: &str = "iniciar-com-windows";
 /// está ligada ("1") ou desligada ("0").
 pub const AUTOSTART_STATE_FILE: &str = "iniciar-com-windows-estado";
 
+/// Arquivo que o instalador deixa com o caminho de um fundo, para o app
+/// gravar na memória do display na primeira vez que o display conectar.
+pub const STORE_ON_CONNECT_FILE: &str = "gravar-ao-conectar";
+
+/// Arquivo com que uma segunda cópia do app, aberta pelo atalho, pede à que
+/// já está rodando que mostre a janela de configuração.
+pub const OPEN_FILE: &str = "abrir-janela";
+
 /// O que o app escreve em [`STORE_RESULT_FILE`] quando a gravação dá certo.
 pub const STORE_OK: &str = "ok";
 

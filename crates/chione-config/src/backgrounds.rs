@@ -11,6 +11,10 @@ use std::path::{Path, PathBuf};
 /// Nome da pasta de fundos, dentro da pasta de dados do app.
 pub const DIR: &str = "fundos";
 
+/// O fundo com que o app abre na primeira vez, se o instalador o tiver
+/// posto na pasta de fundos. Sem ele, vale a cor sólida padrão.
+pub const FIRST: &str = "Commelo arco.gif";
+
 /// Extensões de imagem animada.
 const ANIMATED_EXTENSIONS: [&str; 1] = ["gif"];
 /// Extensões de vídeo.
