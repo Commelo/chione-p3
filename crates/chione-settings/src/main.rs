@@ -103,6 +103,43 @@ const ON_EXIT: [(&str, &str); 3] = [
 ];
 const FPS_LIMITS: [u32; 5] = [0, 30, 20, 15, 10];
 
+const TITLE: &str = "Chione P3 Display by Commelo (não oficial) - Configurações";
+
+/// Pinta a barra de título com as cores da janela.
+///
+/// Só o tema escuro do egui não basta: com o Windows em modo claro para
+/// aplicativos, a barra clareia quando a janela perde o foco. Cor pedida
+/// direto ao Windows vale nos dois casos (Windows 11; no 10 nada muda).
+fn darken_title_bar() {
+    use windows_sys::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW;
+
+    /// A cor no formato do Windows: 0x00BBGGRR.
+    fn colorref(color: egui::Color32) -> u32 {
+        u32::from(color.r()) | u32::from(color.g()) << 8 | u32::from(color.b()) << 16
+    }
+
+    let title: Vec<u16> = TITLE.encode_utf16().chain(Some(0)).collect();
+    let values = [
+        (DWMWA_USE_IMMERSIVE_DARK_MODE, 1u32),
+        (DWMWA_CAPTION_COLOR, colorref(BACKGROUND)),
+        (DWMWA_TEXT_COLOR, colorref(TEXT)),
+    ];
+    // SAFETY: o título termina em zero; cada valor tem 4 bytes e vale
+    // durante a chamada. Janela não encontrada: nada é feito.
+    unsafe {
+        let window = FindWindowW(std::ptr::null(), title.as_ptr());
+        if window.is_null() {
+            return;
+        }
+        for (attribute, value) in values {
+            DwmSetWindowAttribute(window, attribute as u32, std::ptr::from_ref(&value).cast(), 4);
+        }
+    }
+}
+
 fn main() -> eframe::Result {
     let Some(data_dir) = chione_config::data_dir() else {
         return Ok(());
@@ -120,12 +157,13 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native(
-        "Chione P3 Display by Commelo (não oficial) - Configurações",
+        TITLE,
         options,
         Box::new(move |creation| {
             // A janela é sempre escura; sem isto, com o Windows em modo claro
             // para aplicativos, a barra de título ficaria branca.
             creation.egui_ctx.set_theme(egui::ThemePreference::Dark);
+            darken_title_bar();
             apply_theme(&creation.egui_ctx);
             let mut settings = Settings::new(&data_dir);
             if let Some(tab) = start_tab() {
@@ -816,9 +854,8 @@ fn letters(ui: &mut egui::Ui, id: &str, overlay: &mut OverlayConfig, fonts: Opti
             Mode::Icons => "Ícone",
             Mode::Both => "Ícone e texto",
         };
-        egui::Grid::new(id).num_columns(3).spacing([14.0, 8.0]).show(ui, |ui| {
+        egui::Grid::new(id).num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
             ui.label(title_text("Valor", 14.0));
-            letters_sample(ui, mode, true, value_color, label_color, 0.7);
             ui.horizontal(|ui| {
                 ui.label("Tamanho");
                 ui.add(egui::DragValue::new(&mut overlay.font_size).range(12..=64).suffix(" px"));
@@ -828,7 +865,6 @@ fn letters(ui: &mut egui::Ui, id: &str, overlay: &mut OverlayConfig, fonts: Opti
             ui.end_row();
 
             ui.label(title_text(side, 14.0));
-            letters_sample(ui, mode, false, value_color, label_color, 0.7);
             ui.horizontal(|ui| {
                 if mode != Mode::Icons {
                     ui.label("Tamanho");
@@ -857,7 +893,7 @@ fn letters(ui: &mut egui::Ui, id: &str, overlay: &mut OverlayConfig, fonts: Opti
             ui.set_width(ui.available_width() - 26.0);
             ui.label(title_text(title, 14.0));
             hint(ui, about);
-            letters_sample(ui, mode, lit_value, value_color, label_color, 1.0);
+            letters_sample(ui, mode, lit_value, value_color, label_color);
             ui.add_space(2.0);
             egui::Grid::new((id, title.len(), lit_value)).num_columns(2).spacing([12.0, 8.0]).show(ui, rows);
         });
@@ -920,49 +956,111 @@ fn letters(ui: &mut egui::Ui, id: &str, overlay: &mut OverlayConfig, fonts: Opti
 }
 
 /// O exemplo de um bloco de letras: um sensor de mentira no estilo em uso,
-/// com a parte de que o bloco trata na cor escolhida e o resto apagado.
-fn letters_sample(
-    ui: &mut egui::Ui,
-    mode: Mode,
-    lit_value: bool,
-    value_color: [u8; 3],
-    label_color: [u8; 3],
-    scale: f32,
-) {
-    let dim = egui::Color32::from_gray(84);
+/// nas cores escolhidas, com um traço vermelho embaixo da parte de que o
+/// bloco trata.
+fn letters_sample(ui: &mut egui::Ui, mode: Mode, lit_value: bool, value_color: [u8; 3], label_color: [u8; 3]) {
     let rgb = |color: [u8; 3]| egui::Color32::from_rgb(color[0], color[1], color[2]);
-    let (value, side) = if lit_value { (rgb(value_color), dim) } else { (dim, rgb(label_color)) };
-    let font = egui::FontId::new(19.0 * scale, egui::FontFamily::Name("titulo".into()));
+    let (value, side) = (rgb(value_color), rgb(label_color));
+    let font = egui::FontId::new(19.0, egui::FontFamily::Name("titulo".into()));
     // Só o espaço do que vai ser escrito: sem ícone ou sem texto, fica menor.
     let width = 96.0 + if mode != Mode::Text { 28.0 } else { 0.0 } + if mode != Mode::Icons { 64.0 } else { 0.0 };
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width * scale, 38.0 * scale), egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 38.0), egui::Sense::hover());
     let painter = ui.painter();
-    painter.rect_filled(rect, 19.0 * scale, egui::Color32::BLACK);
+    painter.rect_filled(rect, 19.0, egui::Color32::BLACK);
     let middle = rect.center().y;
-    let mut x = rect.left() + 16.0 * scale;
+    let start = rect.left() + 16.0;
+    let mut x = start;
+    // Onde termina o que vai ao lado do valor (ícone, texto ou os dois).
+    let mut side_end = start;
     if mode != Mode::Text {
         // Um chip desenhado com traços: corpo, miolo e os pinos dos quatro lados.
-        let size = 20.0 * scale;
+        let size = 20.0;
         let chip = egui::Rect::from_center_size(egui::pos2(x + size / 2.0, middle), egui::vec2(size, size));
-        let stroke = egui::Stroke::new(1.8 * scale, side);
-        let pin = 3.0 * scale;
+        let stroke = egui::Stroke::new(1.8, side);
+        let pin = 3.0;
         painter.rect_stroke(chip.shrink(pin), 2.0, stroke, egui::StrokeKind::Middle);
-        painter.rect_filled(chip.shrink(7.5 * scale), 0.0, side);
-        for step in [-4.0 * scale, 0.0, 4.0 * scale] {
+        painter.rect_filled(chip.shrink(7.5), 0.0, side);
+        for step in [-4.0, 0.0, 4.0] {
             let (cx, cy) = (chip.center().x + step, chip.center().y + step);
             painter.line_segment([egui::pos2(cx, chip.top()), egui::pos2(cx, chip.top() + pin)], stroke);
             painter.line_segment([egui::pos2(cx, chip.bottom() - pin), egui::pos2(cx, chip.bottom())], stroke);
             painter.line_segment([egui::pos2(chip.left(), cy), egui::pos2(chip.left() + pin, cy)], stroke);
             painter.line_segment([egui::pos2(chip.right() - pin, cy), egui::pos2(chip.right(), cy)], stroke);
         }
-        x += 28.0 * scale;
+        side_end = chip.right();
+        x += 28.0;
     }
     if mode != Mode::Icons {
         let word = if mode == Mode::Both { "TEMP" } else { "CPU" };
         let drawn = painter.text(egui::pos2(x, middle), egui::Align2::LEFT_CENTER, word, font.clone(), side);
-        x = drawn.right() + 8.0 * scale;
+        side_end = drawn.right();
+        x = drawn.right() + 8.0;
     }
-    painter.text(egui::pos2(x, middle), egui::Align2::LEFT_CENTER, "52°C", font, value);
+    let drawn = painter.text(egui::pos2(x, middle), egui::Align2::LEFT_CENTER, "52°C", font, value);
+    let (from, to) = if lit_value { (drawn.left(), drawn.right()) } else { (start, side_end) };
+    let mark = egui::Rect::from_min_max(egui::pos2(from, rect.bottom() - 7.0), egui::pos2(to, rect.bottom() - 5.0));
+    painter.rect_filled(mark, 1.0, ACCENT);
+}
+
+/// O sensor em miniatura, como sai no display: ícone, texto e valor nas
+/// cores de agora (a de alerta inclusive) e na proporção de tamanho
+/// escolhida. Fica na linha do sensor, onde a cor dele é mudada.
+fn sensor_sample(ui: &mut egui::Ui, overlay: &OverlayConfig, reading: &Reading) {
+    const HEIGHT: f32 = 26.0;
+    const ICON: f32 = 16.0;
+    const GAP: f32 = 6.0;
+    const PAD: f32 = 11.0;
+    let line = lines::line(overlay, reading);
+    let mode = Layout::from_name(&overlay.layout).unwrap_or_default().mode();
+    let rgb = |color: [u8; 3]| egui::Color32::from_rgb(color[0], color[1], color[2]);
+    let side = rgb(line.style.label_color.unwrap_or(overlay.label_color));
+    // Os tamanhos são os do display, reduzidos para caber na linha.
+    let value_size = (line.style.font_size.unwrap_or(overlay.font_size) as f32 * 0.4).clamp(11.0, 19.0);
+    let chosen = line.style.label_size.unwrap_or(overlay.label_size);
+    let label_size = if chosen == 0 { value_size * 0.7 } else { (chosen as f32 * 0.4).clamp(8.0, 19.0) };
+    let family = egui::FontFamily::Name("titulo".into());
+    let painter = ui.painter();
+    let value = painter.layout_no_wrap(line.text.clone(), egui::FontId::new(value_size, family.clone()), rgb(line.color));
+    let label = (mode != Mode::Icons && !line.label.is_empty())
+        .then(|| painter.layout_no_wrap(line.label.clone(), egui::FontId::new(label_size, family), side));
+    let icon = line.icon.filter(|_| mode != Mode::Text);
+    let width = PAD * 2.0
+        + value.size().x
+        + label.as_ref().map_or(0.0, |label| label.size().x + GAP)
+        + icon.map_or(0.0, |_| ICON + GAP);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, HEIGHT), egui::Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, HEIGHT / 2.0, egui::Color32::BLACK);
+    let middle = rect.center().y;
+    let mut x = rect.left() + PAD;
+    if let Some(icon) = icon {
+        let place = egui::Rect::from_center_size(egui::pos2(x + ICON / 2.0, middle), egui::vec2(ICON, ICON));
+        let whole = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+        painter.image(icon_texture(ui.ctx(), icon).id(), place, whole, side);
+        x += ICON + GAP;
+    }
+    if let Some(label) = label {
+        let size = label.size();
+        painter.galley(egui::pos2(x, middle - size.y / 2.0), label, side);
+        x += size.x + GAP;
+    }
+    let size = value.size();
+    painter.galley(egui::pos2(x, middle - size.y / 2.0), value, rgb(line.color));
+}
+
+/// O desenho de um ícone de sensor, em branco, para ser pintado na cor que
+/// for. É feito uma vez e guardado.
+fn icon_texture(ctx: &egui::Context, icon: Icon) -> egui::TextureHandle {
+    const SIZE: usize = 48;
+    let id = egui::Id::unique(("icone-sensor", icon.name()));
+    if let Some(texture) = ctx.data(|data| data.get_temp::<egui::TextureHandle>(id)) {
+        return texture;
+    }
+    let rgba: Vec<u8> = icon.mask(SIZE).into_iter().flat_map(|ink| [255, 255, 255, ink]).collect();
+    let image = egui::ColorImage::from_rgba_unmultiplied([SIZE, SIZE], &rgba);
+    let texture = ctx.load_texture(format!("icone-{}", icon.name()), image, egui::TextureOptions::LINEAR);
+    ctx.data_mut(|data| data.insert_temp(id, texture.clone()));
+    texture
 }
 
 /// Os sinais dos botões pequenos, desenhados à mão: as fontes da janela não
@@ -1207,7 +1305,7 @@ fn chosen_sensors(
                     }
                     ui.add_space(6.0);
                     if let Some(reading) = live.and_then(|live| live.iter().find(|reading| reading.id == *id)) {
-                        ui.label(egui::RichText::new(reading.text.as_str()).color(MUTED));
+                        sensor_sample(ui, overlay, reading);
                     }
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         let position = if hidden { "–".to_string() } else { (index + 1).to_string() };
@@ -1924,12 +2022,16 @@ impl eframe::App for Settings {
                 ui.label(title_text("Prévia do display", 15.0));
                 ui.add_space(8.0);
                 if let Some(texture) = &self.preview.texture {
-                    ui.add(
+                    let shown = ui.add(
                         egui::Image::from_texture(texture)
                             .fit_to_exact_size(egui::vec2(side, side))
                             // O display é redondo.
                             .corner_radius(side / 2.0),
                     );
+                    // Um aro fino, como a moldura do display: sem ele, fundo
+                    // preto some no fundo escuro da janela.
+                    let rim = egui::Stroke::new(2.0, egui::Color32::from_rgb(70, 70, 78));
+                    ui.painter().circle_stroke(shown.rect.center(), side / 2.0 + 2.0, rim);
                 }
                 ui.add_space(10.0);
                 let (color, status, detail) = if self.live.is_some() {

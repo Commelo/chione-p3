@@ -10,7 +10,12 @@ chione-config = { path = "../chione-config" }
 chione-render = { path = "../chione-render" }
 chione-sensors = { path = "../chione-sensors" }
 # Só a janela de "abrir arquivo" do Windows, para importar fundos.
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_Controls_Dialogs"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_UI_Controls_Dialogs",
+    "Win32_UI_WindowsAndMessaging",
+] }
 eframe = { version = "0.38.0", default-features = false, features = ["glow", "default_fonts"] }
 
 [build-dependencies]
