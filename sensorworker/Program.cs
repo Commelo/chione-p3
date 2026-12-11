@@ -1,7 +1,7 @@
 // Processo auxiliar que lê os sensores do PC pelo LibreHardwareMonitor.
 //
 // O app principal conversa com ele por texto, uma linha por mensagem:
-//   ao abrir   -> {"admin":bool,"sensors":[{"id","hardware","type","name"}]}
+//   ao abrir   -> {"admin":bool,"partial":bool,"sensors":[{"id","hardware","type","name"}]}
 //   watch a b  -> passa a ler só os sensores a e b (sem resposta)
 //   update     -> [{"id","value"}] dos sensores observados
 //   quit       -> encerra
@@ -9,6 +9,12 @@
 // que o app principal termina.
 //
 // Com `--dump <arquivo>` ele grava a lista completa, com valores, e sai.
+//
+// Com `--only cpu,gpu` ele abre só essas categorias (cpu, gpu, motherboard,
+// memory, storage, psu, battery, powermonitor, controller) e avisa
+// `"partial":true`. Sondar o hardware inteiro logo
+// depois do boot coincidiu com um travamento do driver de vídeo; a abertura
+// completa fica para quando o usuário pede a busca.
 
 using System;
 using System.Collections.Generic;
@@ -35,17 +41,20 @@ static class Program
     {
         Console.OutputEncoding = new UTF8Encoding(false);
 
+        HashSet<Category>? only = ParseOnly(args);
+        bool all = only is null;
+
         var computer = new Computer
         {
-            IsCpuEnabled = true,
-            IsGpuEnabled = true,
-            IsMotherboardEnabled = true,
-            IsMemoryEnabled = true,
-            IsStorageEnabled = true,
-            IsPsuEnabled = true,
-            IsBatteryEnabled = true,
-            IsPowerMonitorEnabled = true,
-            IsControllerEnabled = true,
+            IsCpuEnabled = all || only!.Contains(Category.Cpu),
+            IsGpuEnabled = all || only!.Contains(Category.Gpu),
+            IsMotherboardEnabled = all || only!.Contains(Category.Motherboard),
+            IsMemoryEnabled = all || only!.Contains(Category.Memory),
+            IsStorageEnabled = all || only!.Contains(Category.Storage),
+            IsPsuEnabled = all || only!.Contains(Category.Psu),
+            IsBatteryEnabled = all || only!.Contains(Category.Battery),
+            IsPowerMonitorEnabled = all || only!.Contains(Category.PowerMonitor),
+            IsControllerEnabled = all || only!.Contains(Category.Controller),
             // Rede não interessa ao display e é a parte que mais varia.
             IsNetworkEnabled = false,
         };
@@ -62,7 +71,7 @@ static class Program
                 Dump(entries, args[1]);
                 return 0;
             }
-            Serve(computer, entries);
+            Serve(computer, entries, !all);
             return 0;
         }
         finally
@@ -82,18 +91,39 @@ static class Program
     }
 
     /// As categorias que podem ser fechadas quando nenhum sensor delas está
-    /// em uso. As demais ficam sempre abertas.
-    enum Category { Cpu, Gpu, Motherboard, Memory, Storage }
+    /// em uso. Um tipo de hardware fora delas fica sempre aberto.
+    enum Category { Cpu, Gpu, Motherboard, Memory, Storage, Psu, Battery, PowerMonitor, Controller }
 
     static Category? CategoryOf(HardwareType type) => type switch
     {
         HardwareType.Cpu => Category.Cpu,
         HardwareType.GpuNvidia or HardwareType.GpuAmd or HardwareType.GpuIntel => Category.Gpu,
-        HardwareType.Motherboard or HardwareType.SuperIO => Category.Motherboard,
+        HardwareType.Motherboard or HardwareType.SuperIO or HardwareType.EmbeddedController
+            => Category.Motherboard,
         HardwareType.Memory => Category.Memory,
         HardwareType.Storage => Category.Storage,
+        HardwareType.Psu => Category.Psu,
+        HardwareType.Battery => Category.Battery,
+        HardwareType.PowerMonitor => Category.PowerMonitor,
+        HardwareType.Cooler => Category.Controller,
         _ => null,
     };
+
+    /// Lê `--only cpu,gpu`. Sem o argumento, ou com uma categoria que este
+    /// programa não conhece, devolve `null`: abre tudo.
+    static HashSet<Category>? ParseOnly(string[] args)
+    {
+        if (args.Length != 2 || args[0] != "--only") return null;
+        var only = new HashSet<Category>();
+        foreach (var name in args[1].Split(',', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (!Enum.TryParse<Category>(name, ignoreCase: true, out var category)
+                || !Enum.IsDefined(category))
+                return null;
+            only.Add(category);
+        }
+        return only;
+    }
 
     static bool IsOpen(Computer computer, Category category) => category switch
     {
@@ -101,7 +131,11 @@ static class Program
         Category.Gpu => computer.IsGpuEnabled,
         Category.Motherboard => computer.IsMotherboardEnabled,
         Category.Memory => computer.IsMemoryEnabled,
-        _ => computer.IsStorageEnabled,
+        Category.Storage => computer.IsStorageEnabled,
+        Category.Psu => computer.IsPsuEnabled,
+        Category.Battery => computer.IsBatteryEnabled,
+        Category.PowerMonitor => computer.IsPowerMonitorEnabled,
+        _ => computer.IsControllerEnabled,
     };
 
     static void SetOpen(Computer computer, Category category, bool open)
@@ -112,7 +146,11 @@ static class Program
             case Category.Gpu: computer.IsGpuEnabled = open; break;
             case Category.Motherboard: computer.IsMotherboardEnabled = open; break;
             case Category.Memory: computer.IsMemoryEnabled = open; break;
-            default: computer.IsStorageEnabled = open; break;
+            case Category.Storage: computer.IsStorageEnabled = open; break;
+            case Category.Psu: computer.IsPsuEnabled = open; break;
+            case Category.Battery: computer.IsBatteryEnabled = open; break;
+            case Category.PowerMonitor: computer.IsPowerMonitorEnabled = open; break;
+            default: computer.IsControllerEnabled = open; break;
         }
     }
 
@@ -126,7 +164,7 @@ static class Program
     /// De quantas em quantas leituras o lixo é recolhido.
     const int CollectEvery = 30;
 
-    static void Serve(Computer computer, List<Entry> entries)
+    static void Serve(Computer computer, List<Entry> entries, bool partial)
     {
         var byId = new Dictionary<string, Entry>();
         // De que categoria é cada sensor; vale mesmo com a categoria fechada.
@@ -140,6 +178,7 @@ static class Program
 
         var catalog = new StringBuilder();
         catalog.Append("{\"admin\":").Append(IsUserAnAdmin() ? "true" : "false");
+        catalog.Append(",\"partial\":").Append(partial ? "true" : "false");
         catalog.Append(",\"sensors\":[");
         for (int i = 0; i < entries.Count; i++)
         {

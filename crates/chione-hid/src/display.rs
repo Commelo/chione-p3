@@ -4,7 +4,7 @@ use std::thread::sleep;
 use std::time::Duration;
 
 use chione_proto as proto;
-use chione_proto::{DisplayState, Feature, Rotation};
+use chione_proto::{DisplayState, Feature, Lighting, Rotation};
 use hidapi::{HidApi, HidDevice};
 
 use crate::Result;
@@ -94,6 +94,58 @@ impl Display {
         Ok(())
     }
 
+    /// Lê a iluminação das ventoinhas e da bomba.
+    pub fn lighting(&self) -> Result<Lighting> {
+        Ok(proto::parse_lighting(&self.feature(&proto::get_lighting())?))
+    }
+
+    /// Define a iluminação das ventoinhas e da bomba.
+    pub fn set_lighting(&self, lighting: Lighting) -> Result<()> {
+        let resp = self.feature(&proto::set_lighting(lighting))?;
+        if !proto::acknowledged(&resp) {
+            return Err(proto::ProtoError::NotAcknowledged(resp).into());
+        }
+        Ok(())
+    }
+
+    /// Grava quadros na memória do display, no lugar do que estava lá, e
+    /// volta ao modo live. Cada quadro vem com o intervalo já na unidade do
+    /// display (`proto::stored_delay`). Uma imagem parada vai como dois
+    /// quadros iguais, como faz o app oficial.
+    ///
+    /// Nada pode ser enviado ao display durante a gravação.
+    /// Os quadros vêm de [`stored_frames`].
+    pub fn store(&self, frames: &[(Vec<u8>, u16)]) -> Result<()> {
+        if frames.is_empty() || frames.len() > proto::MAX_STORED_FRAMES {
+            return Err(format!(
+                "a memória do display aceita de 1 a {} quadros; vieram {}",
+                proto::MAX_STORED_FRAMES,
+                frames.len()
+            )
+            .into());
+        }
+        // Monta tudo antes de avisar o display, para não parar no meio.
+        let mut packets = Vec::with_capacity(frames.len());
+        for (frame, delay) in frames {
+            packets.push(proto::stored_packets(frame, *delay)?);
+        }
+        // O app oficial para o envio de imagem e espera antes de começar.
+        sleep(Duration::from_millis(250));
+        let resp = self.feature(&proto::start_store(frames.len() as u16))?;
+        if !proto::acknowledged(&resp) {
+            return Err(proto::ProtoError::NotAcknowledged(resp).into());
+        }
+        for frame in &packets {
+            for pkt in frame {
+                self.dev.write(pkt)?;
+            }
+        }
+        // O display precisa de um tempo por quadro para terminar de gravar.
+        sleep(Duration::from_millis(20 * frames.len() as u64));
+        self.enter_live()?;
+        Ok(())
+    }
+
     /// Grava rotação e o byte de brilho cru, sem zerar antes. Só para diagnóstico.
     pub fn set_state_raw(&self, rotation: Rotation, wire_brightness: u8) -> Result<DisplayState> {
         let resp = self.feature(&proto::set_state_raw(rotation, wire_brightness))?;
@@ -110,4 +162,34 @@ impl Display {
         }
         Ok(())
     }
+}
+
+/// Prepara um arquivo para a memória do display: os quadros já no formato
+/// do display, cada um com o seu intervalo.
+///
+/// Serve imagem parada e GIF de até [`proto::MAX_STORED_FRAMES`] quadros.
+/// Vídeo é recusado: a memória guarda poucos segundos.
+pub fn stored_frames(path: &std::path::Path) -> Result<Vec<(Vec<u8>, u16)>> {
+    if chione_render::video::is_video(path) {
+        return Err("vídeo não pode ser gravado na memória do display; use uma imagem ou um GIF".into());
+    }
+    let mut frames = Vec::new();
+    for frame in chione_render::source::all_frames(path)? {
+        let delay = proto::stored_delay(frame.delay.as_millis() as u64);
+        frames.push((chione_render::to_frame(&frame.image)?, delay));
+    }
+    if frames.len() == 1 {
+        // Imagem parada: dois quadros iguais com o intervalo do app oficial.
+        frames[0].1 = 90;
+        frames.push(frames[0].clone());
+    }
+    if frames.len() > proto::MAX_STORED_FRAMES {
+        return Err(format!(
+            "o arquivo tem {} quadros e a memória do display aceita até {}",
+            frames.len(),
+            proto::MAX_STORED_FRAMES
+        )
+        .into());
+    }
+    Ok(frames)
 }

@@ -48,6 +48,8 @@ pub enum Kind {
 /// Uma leitura pronta para mostrar.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Reading {
+    /// O identificador do sensor, como está na configuração.
+    pub id: String,
     pub label: String,
     pub text: String,
     pub value: f32,
@@ -141,7 +143,7 @@ impl NativeSensors {
             _ => return None,
         };
         let text = lhm::format_value(kind, value);
-        Some(Reading { label: label(id)?.to_string(), text, value, kind })
+        Some(Reading { id: id.to_string(), label: label(id)?.to_string(), text, value, kind })
     }
 }
 
@@ -158,18 +160,31 @@ pub struct Sensors {
     catalog: Vec<LhmSensor>,
     /// Uma busca mantém o processo aberto até a lista chegar.
     scanning: bool,
+    /// As categorias que a busca em andamento sonda; `None` para todas.
+    scan_scope: lhm::Scope,
 }
 
 impl Sensors {
     /// `worker` é o caminho do processo auxiliar; `catalog`, a lista guardada
     /// da última vez em que ele rodou.
     pub fn new(worker: PathBuf, catalog: Vec<LhmSensor>) -> Self {
-        Sensors { native: NativeSensors::new(), worker, client: None, catalog, scanning: false }
+        Sensors {
+            native: NativeSensors::new(),
+            worker,
+            client: None,
+            catalog,
+            scanning: false,
+            scan_scope: None,
+        }
     }
 
     /// Pede a lista de sensores avançados. Ela chega depois, por [`Self::poll`].
-    pub fn scan(&mut self) {
+    ///
+    /// Sem `extras` a busca sonda só as categorias principais; com ele, todo
+    /// o hardware, incluindo fonte, bateria e controladoras.
+    pub fn scan(&mut self, extras: bool) {
         self.scanning = true;
+        self.scan_scope = if extras { None } else { Some(lhm::MAIN_CATEGORIES.into()) };
         // Um processo já aberto é trocado, para a lista vir de novo.
         self.client = None;
     }
@@ -185,18 +200,39 @@ impl Sensors {
             self.client = None;
             return;
         }
-        let client = self.client.get_or_insert_with(|| LhmClient::spawn(self.worker.clone()));
+        // A busca abre as categorias que ela sonda; no uso normal o processo
+        // abre apenas as dos sensores escolhidos.
+        let needed = if self.scanning {
+            self.scan_scope.clone()
+        } else {
+            lhm::scope_for(&advanced, &self.catalog)
+        };
+        if self.client.as_ref().is_some_and(|client| !client.covers(&needed)) {
+            // O processo aberto não alcança um sensor recém-escolhido.
+            self.client = None;
+        }
+        let client =
+            self.client.get_or_insert_with(|| LhmClient::spawn(self.worker.clone(), needed));
         client.set_watch(advanced);
     }
 
     /// Devolve o que o processo auxiliar avisou desde a última chamada.
     pub fn poll(&mut self) -> Vec<LhmEvent> {
         let Some(client) = &self.client else { return Vec::new() };
-        let events: Vec<LhmEvent> = client.events.try_iter().collect();
-        for event in &events {
-            match event {
-                LhmEvent::Started(catalog) => self.catalog = catalog.sensors.clone(),
-                LhmEvent::Failed(_) => {}
+        let mut events: Vec<LhmEvent> = client.events.try_iter().collect();
+        for event in &mut events {
+            if let LhmEvent::Started(catalog) = event {
+                if self.scanning {
+                    // A lista de uma busca vale como a nova lista completa.
+                    // O que a busca não sondou continua como estava, para um
+                    // sensor já escolhido de fonte ou nobreak não sumir.
+                    lhm::keep_unscanned(&mut catalog.sensors, &self.catalog, &self.scan_scope);
+                    catalog.partial = false;
+                }
+                // Uma lista parcial não substitui a completa já conhecida.
+                if !catalog.partial {
+                    self.catalog = catalog.sensors.clone();
+                }
             }
             // Com resposta ou com erro, a busca terminou.
             self.scanning = false;
@@ -228,7 +264,13 @@ impl Sensors {
         if kind == Kind::Temperature && value <= 0.0 {
             return None;
         }
-        Some(Reading { label: sensor.label(), text: lhm::format_value(kind, value), value, kind })
+        Some(Reading {
+            id: sensor.full_id(),
+            label: sensor.label(),
+            text: lhm::format_value(kind, value),
+            value,
+            kind,
+        })
     }
 }
 

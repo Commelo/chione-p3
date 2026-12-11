@@ -1,0 +1,10 @@
+# As bibliotecas de vídeo do Windows só são carregadas quando um vídeo é
+# aberto. Sem isto elas entrariam na memória de todo executável ao iniciar,
+# mesmo com imagem ou GIF como fundo.
+[target.x86_64-pc-windows-msvc]
+rustflags = [
+    "-C", "link-arg=/DELAYLOAD:mfplat.dll",
+    "-C", "link-arg=/DELAYLOAD:mfreadwrite.dll",
+    "-C", "link-arg=/DELAYLOAD:d3d11.dll",
+    "-C", "link-arg=delayimp.lib",
+]

@@ -15,9 +15,17 @@ Uso: chionectl <comando> [argumentos]
   info                       mostra identificação, rotação, brilho e respostas brutas
   brightness <0-7>           define o brilho da tela (0 = mais escuro, 7 = mais claro)
   rotation <0|90|180|270>    define a rotação da imagem
+  light                      mostra a iluminação atual e a lista de efeitos
+  light board                iluminação segue o conector ARGB da placa-mãe
+  light <efeito> [brilho velocidade sentido]
+                             efeito do cooler (código da lista; brilho e
+                             velocidade de 0 a 7; sentido 0 ou 1)
   color <r> <g> <b> [seg]    mostra uma cor (0-255 por canal) por alguns segundos
   image <arquivo> [seg]      mostra uma imagem PNG, JPEG, WebP ou GIF (1º quadro)
   play <arquivo> [seg]       toca um GIF animado (ou imagem) no ritmo do arquivo
+  store <arquivo> sim        GRAVA a imagem ou o GIF na memória do display, no
+                             lugar do que está gravado lá (sem volta); sem a
+                             palavra sim, só mostra o que seria gravado
   bench [seg]                mede quantos frames por segundo o display aceita
   stress <arquivo> [vezes]   troca o brilho várias vezes enquanto o arquivo toca
   probe                      mede quanto tempo o display aguenta sem receber imagem
@@ -49,12 +57,20 @@ fn run(args: &[String]) -> Result<()> {
         ["info"] => info(),
         ["brightness", value] => brightness(value.parse()?),
         ["rotation", value] => rotation(value.parse()?),
+        ["light"] => light_show(),
+        ["light", "board"] => light_set(None),
+        ["light", effect] => light_set(Some((effect.parse()?, 7, 4, 0))),
+        ["light", effect, level, speed, way] => {
+            light_set(Some((effect.parse()?, level.parse()?, speed.parse()?, way.parse()?)))
+        }
         ["color", r, g, b] => color(r.parse()?, g.parse()?, b.parse()?, 5),
         ["color", r, g, b, secs] => color(r.parse()?, g.parse()?, b.parse()?, secs.parse()?),
         ["image", path] => image(path, 5),
         ["image", path, secs] => image(path, secs.parse()?),
         ["play", path] => play(path, 10),
         ["play", path, secs] => play(path, secs.parse()?),
+        ["store", path] => store(path, false),
+        ["store", path, "sim"] => store(path, true),
         ["bench"] => bench(10),
         ["bench", secs] => bench(secs.parse()?),
         ["stress", path] => stress(path, 50),
@@ -122,7 +138,7 @@ fn info() -> Result<()> {
         ("identificação  30   ", proto::identify()),
         ("estado         81/05", proto::get_state()),
         ("consulta       81/02", proto::feature(0x81, 0x02, [0; 5])),
-        ("iluminação     50   ", proto::feature(0x50, 0x00, [0; 5])),
+        ("iluminação     50   ", proto::get_lighting()),
     ];
     for (name, pkt) in queries {
         match display.feature(&pkt) {
@@ -152,6 +168,51 @@ fn rotation(degrees: u16) -> Result<()> {
     let before = display.state()?;
     let after = display.set_state(rotation, before.brightness)?;
     println!("Rotação: {}° -> {}°", before.rotation.degrees(), after.rotation.degrees());
+    Ok(())
+}
+
+fn describe(light: proto::Lighting) -> String {
+    let name = proto::LIGHT_EFFECTS
+        .iter()
+        .find(|(code, _)| *code == light.effect)
+        .map_or(if light.effect == proto::LIGHT_OFF { "Dark (apagado)" } else { "desconhecido" }, |(_, name)| *name);
+    format!(
+        "{}, efeito {} ({name}), brilho {}, velocidade {}, sentido {}",
+        if light.internal { "efeito do cooler" } else { "segue a placa-mãe" },
+        light.effect,
+        light.brightness,
+        light.speed,
+        light.reversed as u8,
+    )
+}
+
+fn light_show() -> Result<()> {
+    let api = HidApi::new()?;
+    let display = Display::open(&api)?;
+    println!("Agora: {}", describe(display.lighting()?));
+    println!();
+    println!("Efeitos:");
+    for (code, name) in proto::LIGHT_EFFECTS {
+        println!("  {code:>2}  {name}");
+    }
+    println!("  {:>2}  Dark (apagado)", proto::LIGHT_OFF);
+    Ok(())
+}
+
+/// `None` devolve a iluminação à placa-mãe, mantendo os outros campos.
+fn light_set(effect: Option<(u8, u8, u8, u8)>) -> Result<()> {
+    let api = HidApi::new()?;
+    let display = Display::open(&api)?;
+    let before = display.lighting()?;
+    println!("Antes:  {}", describe(before));
+    let wanted = match effect {
+        None => proto::Lighting { internal: false, ..before },
+        Some((effect, brightness, speed, way)) => {
+            proto::Lighting { internal: true, effect, brightness, speed, reversed: way != 0 }
+        }
+    };
+    display.set_lighting(wanted)?;
+    println!("Depois: {}", describe(display.lighting()?));
     Ok(())
 }
 
@@ -197,6 +258,33 @@ fn play(path: &str, secs: u64) -> Result<()> {
     let fps = frames as f64 / start.elapsed().as_secs_f64();
     let ms_per_frame = busy.as_secs_f64() * 1000.0 / frames.max(1) as f64;
     println!("{frames} quadros em {secs} s ({fps:.1} fps), {ms_per_frame:.1} ms de trabalho por quadro.");
+    Ok(())
+}
+
+/// Grava um arquivo na memória do display. Sem `confirmed`, só mostra o
+/// que seria gravado.
+fn store(path: &str, confirmed: bool) -> Result<()> {
+    let frames = chione_hid::stored_frames(std::path::Path::new(path))?;
+    println!(
+        "{} quadros, intervalos de {} a {} (unidade do display)",
+        frames.len(),
+        frames.iter().map(|(_, delay)| *delay).min().unwrap_or(0),
+        frames.iter().map(|(_, delay)| *delay).max().unwrap_or(0),
+    );
+    if !confirmed {
+        println!("Nada foi gravado. Para gravar: chionectl store <arquivo> sim");
+        return Ok(());
+    }
+    let api = HidApi::new()?;
+    let display = Display::open(&api)?;
+    display.enter_live()?;
+    let started = Instant::now();
+    display.store(&frames)?;
+    println!("Gravado em {:.1} s.", started.elapsed().as_secs_f64());
+    // Sai do modo live para o display tocar sozinho o que acabou de receber.
+    std::thread::sleep(Duration::from_millis(500));
+    display.show_stored(1)?;
+    println!("O display agora mostra o conteúdo gravado.");
     Ok(())
 }
 
@@ -350,7 +438,7 @@ fn lhm(secs: u64, ids: &[&str]) -> Result<()> {
     let ids: Vec<String> = ids.iter().map(|id| format!("{}{id}", chione_sensors::lhm::PREFIX)).collect();
     let mut sensors = chione_sensors::Sensors::new(worker, Vec::new());
     if ids.is_empty() {
-        sensors.scan();
+        sensors.scan(true);
     }
     // Uma hora de limite só importa na listagem, que sai antes ao receber a lista.
     for _ in 0..if ids.is_empty() { 3600 } else { secs + 1 } {
@@ -397,12 +485,15 @@ fn preview(path: &str, out: &str, layout: &str, backdrop: &str) -> Result<()> {
         ("GPU", "64°C", [70, 220, 255]),
         ("VRAM", "78%", [255, 214, 64]),
     ]
-    .map(|(label, text, color)| OverlayLine { label: label.into(), text: text.into(), color });
+    .map(|(label, text, color)| OverlayLine { label: label.into(), text: text.into(), color, ..OverlayLine::default() });
     let overlay = Overlay {
         lines: lines.to_vec(),
         layout: Layout::from_name(layout).ok_or("layout desconhecido")?,
         backdrop: Backdrop::from_name(backdrop).ok_or("fundo desconhecido")?,
         font_size: 36,
+        font: String::new(),
+        label_font: String::new(),
+        ..Overlay::default()
     };
     Painter::new().draw(&mut image, &overlay);
     image.save(out)?;

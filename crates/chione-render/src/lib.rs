@@ -2,6 +2,7 @@
 
 pub mod overlay;
 pub mod source;
+pub mod video;
 
 use std::path::Path;
 

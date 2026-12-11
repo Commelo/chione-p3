@@ -15,7 +15,7 @@ const MAX_PATH_CHARS: usize = 32768;
 /// Pergunta ao usuário qual imagem abrir. Devolve `None` se ele cancelar.
 pub fn pick_image() -> Option<PathBuf> {
     // Cada filtro é um par "nome\0padrão\0"; a lista termina com outro zero.
-    let filter = wide("Imagens\0*.gif;*.png;*.jpg;*.jpeg;*.webp\0Todos os arquivos\0*.*\0");
+    let filter = wide("Imagens e vídeos\0*.gif;*.png;*.jpg;*.jpeg;*.webp;*.mp4\0Todos os arquivos\0*.*\0");
     let title = wide("Escolher imagem ou GIF");
     let mut file = vec![0u16; MAX_PATH_CHARS];
 

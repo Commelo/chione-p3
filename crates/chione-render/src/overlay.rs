@@ -12,6 +12,9 @@ const FONT_BYTES: &[u8] = include_bytes!("../../../assets/fonts/Outfit-Bold.ttf"
 pub const MAX_LINES: usize = 4;
 pub const MIN_FONT_SIZE: u32 = 12;
 pub const MAX_FONT_SIZE: u32 = 64;
+/// Limites do tamanho do nome do sensor, quando o usuário escolhe um.
+pub const MIN_LABEL_SIZE: u32 = 8;
+pub const MAX_LABEL_SIZE: u32 = 32;
 
 const SIZE: i32 = 240;
 /// Margem até a borda e espaço entre cartões.
@@ -19,7 +22,8 @@ const PAD: i32 = 8;
 const RADIUS: i32 = 10;
 /// Recuo do texto, para não encostar no traço de cor à esquerda.
 const LEFT: i32 = 20;
-const LABEL_COLOR: [u8; 3] = [215, 215, 215];
+/// A cor do nome do sensor quando o usuário não escolhe outra.
+pub const LABEL_COLOR: [u8; 3] = [215, 215, 215];
 /// Altura máxima da coluna de sensores. A tela é redonda: o que passa
 /// disso fica cortado em cima e embaixo.
 const COLUMN_MAX_HEIGHT: i32 = 204;
@@ -100,28 +104,84 @@ impl Backdrop {
 }
 
 /// Uma leitura: o nome do sensor, o valor já formatado e a cor do valor.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct OverlayLine {
     pub label: String,
     pub text: String,
     pub color: [u8; 3],
+    /// O que esta linha tem de diferente do padrão do overlay.
+    pub style: LineStyle,
+}
+
+/// Aparência própria de uma linha. Campo vazio segue o padrão do overlay.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LineStyle {
+    /// Fonte do valor. Texto vazio é a fonte que vem com o app.
+    pub font: Option<String>,
+    pub font_size: Option<u32>,
+    /// Fonte do nome. Texto vazio é a fonte que vem com o app.
+    pub label_font: Option<String>,
+    /// Zero deixa proporcional ao tamanho do valor.
+    pub label_size: Option<u32>,
+    pub label_color: Option<[u8; 3]>,
 }
 
 /// Tudo o que é desenhado por cima da imagem.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Overlay {
     pub lines: Vec<OverlayLine>,
     pub layout: Layout,
     pub backdrop: Backdrop,
     /// Tamanho do valor, em pixels. O nome sai proporcionalmente menor.
     pub font_size: u32,
+    /// Caminho do arquivo de fonte. Vazio usa a fonte que vem com o app.
+    pub font: String,
+    /// Fonte do nome do sensor. Vazio usa a mesma do valor.
+    pub label_font: String,
+    /// Tamanho do nome, em pixels. Zero deixa proporcional ao do valor.
+    pub label_size: u32,
+    pub label_color: [u8; 3],
+}
+
+impl Default for Overlay {
+    fn default() -> Self {
+        Overlay {
+            lines: Vec::new(),
+            layout: Layout::default(),
+            backdrop: Backdrop::default(),
+            font_size: 0,
+            font: String::new(),
+            label_font: String::new(),
+            label_size: 0,
+            label_color: LABEL_COLOR,
+        }
+    }
+}
+
+/// A aparência de uma linha já resolvida: o padrão do overlay com o que a
+/// linha troca. As fontes são posições em `Painter::fonts`.
+#[derive(Clone, Copy)]
+struct Look {
+    font: usize,
+    label_font: usize,
+    /// Tamanho do valor.
+    size: f32,
+    /// Tamanho do nome escolhido pelo usuário; sem escolha, cada layout usa
+    /// um proporcional ao do valor.
+    chosen_label: Option<f32>,
+    label_color: [u8; 3],
 }
 
 /// Desenha o overlay. Guarda as letras já desenhadas, porque os mesmos
 /// poucos caracteres se repetem em todos os quadros.
 pub struct Painter {
-    font: Font,
-    glyphs: HashMap<(char, u32), (Metrics, Vec<u8>)>,
+    /// As fontes do desenho atual. A primeira é a que vem com o app, sem
+    /// caminho; as outras, os arquivos pedidos que abriram.
+    fonts: Vec<(String, Font)>,
+    /// Os arquivos pedidos por último, para só reabrir quando mudarem.
+    font_paths: Vec<String>,
+    /// Letras prontas, por fonte, caractere e tamanho.
+    glyphs: HashMap<(usize, char, u32), (Metrics, Vec<u8>)>,
     /// O fundo do desenho em andamento.
     backdrop: Backdrop,
 }
@@ -139,7 +199,62 @@ impl Painter {
     pub fn new() -> Self {
         let font = Font::from_bytes(FONT_BYTES, FontSettings::default())
             .expect("a fonte embutida no executável é válida");
-        Painter { font, glyphs: HashMap::new(), backdrop: Backdrop::default() }
+        Painter {
+            fonts: vec![(String::new(), font)],
+            font_paths: Vec::new(),
+            glyphs: HashMap::new(),
+            backdrop: Backdrop::default(),
+        }
+    }
+
+    /// Deixa abertas só as fontes que o desenho pede. Arquivo ausente ou que
+    /// não é uma fonte válida faz o texto sair na fonte que vem com o app.
+    fn use_fonts(&mut self, overlay: &Overlay, lines: &[OverlayLine]) {
+        let mut paths: Vec<String> = vec![overlay.font.clone(), overlay.label_font.clone()];
+        for line in lines {
+            paths.extend(line.style.font.clone());
+            paths.extend(line.style.label_font.clone());
+        }
+        paths.retain(|path| !path.is_empty());
+        paths.sort();
+        paths.dedup();
+        if paths == self.font_paths {
+            return;
+        }
+        self.fonts.truncate(1);
+        for path in &paths {
+            if let Some(font) = load_font(path) {
+                self.fonts.push((path.clone(), font));
+            }
+        }
+        self.font_paths = paths;
+        // As letras guardadas eram das fontes anteriores.
+        self.glyphs.clear();
+    }
+
+    /// A posição da fonte pedida; a que vem com o app se ela não abriu.
+    fn font_index(&self, path: &str) -> usize {
+        self.fonts.iter().position(|(known, _)| known == path).unwrap_or(0)
+    }
+
+    fn look(&self, overlay: &Overlay, line: &OverlayLine) -> Look {
+        let style = &line.style;
+        let font = self.font_index(style.font.as_deref().unwrap_or(&overlay.font));
+        let label_font = match &style.label_font {
+            Some(path) => self.font_index(path),
+            // Sem fonte própria, o nome acompanha a do valor.
+            None if overlay.label_font.is_empty() => font,
+            None => self.font_index(&overlay.label_font),
+        };
+        let size = style.font_size.unwrap_or(overlay.font_size).clamp(MIN_FONT_SIZE, MAX_FONT_SIZE) as f32;
+        let label_size = style.label_size.unwrap_or(overlay.label_size);
+        Look {
+            font,
+            label_font,
+            size,
+            chosen_label: (label_size > 0).then(|| label_size.clamp(MIN_LABEL_SIZE, MAX_LABEL_SIZE) as f32),
+            label_color: style.label_color.unwrap_or(overlay.label_color),
+        }
     }
 
     pub fn draw(&mut self, image: &mut RgbImage, overlay: &Overlay) {
@@ -147,49 +262,92 @@ impl Painter {
         if lines.is_empty() {
             return;
         }
-        let size = overlay.font_size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE) as f32;
+        self.use_fonts(overlay, lines);
         self.backdrop = overlay.backdrop;
+        let looks: Vec<Look> = lines.iter().map(|line| self.look(overlay, line)).collect();
 
         match overlay.layout {
             Layout::Large => {
                 let h = 116;
                 let rect = Rect { x: PAD, y: (SIZE - h) / 2, w: SIZE - 2 * PAD, h };
-                self.card(image, rect, &lines[0], size, Layout::Large);
+                let look = looks[0];
+                let label_size = look.chosen_label.unwrap_or((look.size * 0.8).floor().clamp(12.0, 24.0));
+                self.card(image, rect, &lines[0], look, label_size, Layout::Large);
             }
             Layout::Grid => {
                 let w = (SIZE - 2 * GRID_MARGIN - PAD) / 2;
                 let h = w;
-                for (index, line) in lines.iter().enumerate() {
+                for (index, (line, look)) in lines.iter().zip(looks).enumerate() {
                     let (row, col) = ((index / 2) as i32, (index % 2) as i32);
                     let rect =
                         Rect { x: GRID_MARGIN + col * (w + PAD), y: GRID_MARGIN + row * (h + PAD), w, h };
-                    self.card(image, rect, line, size.max(14.0), Layout::Grid);
+                    let look = Look { size: look.size.max(14.0), ..look };
+                    // O cartão da grade é pequeno: o nome não passa de 22.
+                    let label_size = look
+                        .chosen_label
+                        .map_or((look.size * 0.55).floor().clamp(10.0, 18.0), |chosen| chosen.min(22.0));
+                    self.card(image, rect, line, look, label_size, Layout::Grid);
                 }
             }
-            layout => self.column(image, lines, size, layout),
+            layout => self.column(image, lines, looks, layout),
         }
     }
 
     /// Compacto e lista: uma coluna centralizada, com a largura do maior texto.
-    fn column(&mut self, image: &mut RgbImage, lines: &[OverlayLine], size: f32, layout: Layout) {
+    fn column(&mut self, image: &mut RgbImage, lines: &[OverlayLine], mut looks: Vec<Look>, layout: Layout) {
         let count = lines.len() as i32;
         // Com 3 ou 4 sensores a letra diminui um pouco para caber tudo.
-        let mut size = if count <= 2 { size } else { (size - 4.0).max(12.0) };
-        let height_of = |size: f32| match layout {
-            Layout::List => size as i32 + 14,
-            _ => compact_label_size(size) as i32 + 6 + size as i32 + 10,
-        };
-        // Se a coluna não couber na tela, a letra diminui até caber.
-        while size > 12.0 && height_of(size) * count + PAD * (count - 1) > COLUMN_MAX_HEIGHT {
-            size -= 1.0;
+        if count > 2 {
+            for look in &mut looks {
+                look.size = (look.size - 4.0).max(12.0);
+            }
         }
-        let card_height = height_of(size);
-        let label_size = (size * 0.62).floor().max(10.0);
+        // O nome tem o tamanho escolhido ou um proporcional ao do valor.
+        let label_of = |look: &Look| {
+            look.chosen_label.unwrap_or(match layout {
+                Layout::List => (look.size * 0.62).floor().max(10.0),
+                _ => compact_label_size(look.size),
+            })
+        };
+        let height_of = |look: &Look| {
+            let label = label_of(look);
+            match layout {
+                Layout::List => look.size.max(label) as i32 + 14,
+                _ => label as i32 + 6 + look.size as i32 + 10,
+            }
+        };
+        // Se a coluna não couber na tela, as linhas mais altas diminuem até
+        // caber. Com tamanho de nome escolhido, diminui primeiro o maior
+        // entre o nome e o valor.
+        loop {
+            let total: i32 = looks.iter().map(height_of).sum::<i32>() + PAD * (count - 1);
+            if total <= COLUMN_MAX_HEIGHT {
+                break;
+            }
+            let can_shrink = |look: &Look| {
+                look.size > 12.0 || look.chosen_label.is_some_and(|label| label > MIN_LABEL_SIZE as f32)
+            };
+            let Some(tallest) = looks.iter().filter(|look| can_shrink(look)).map(height_of).max() else {
+                break;
+            };
+            for look in &mut looks {
+                if height_of(look) != tallest || !can_shrink(look) {
+                    continue;
+                }
+                let shrinkable = look.chosen_label.filter(|label| *label > MIN_LABEL_SIZE as f32);
+                match shrinkable {
+                    Some(label) if label > look.size || look.size <= 12.0 => {
+                        look.chosen_label = Some(label - 1.0);
+                    }
+                    _ => look.size -= 1.0,
+                }
+            }
+        }
 
         let mut widest = 0.0f32;
-        for line in lines {
-            let label = self.text_width(&line.label, label_size);
-            let value = self.text_width(&line.text, size);
+        for (line, look) in lines.iter().zip(&looks) {
+            let label = self.text_width(look.label_font, &line.label, label_of(look));
+            let value = self.text_width(look.font, &line.text, look.size);
             widest = widest.max(match layout {
                 Layout::List => label + if line.label.is_empty() { 0.0 } else { 8.0 } + value,
                 _ => label.max(value),
@@ -198,17 +356,27 @@ impl Painter {
         let w = ((widest as i32) + LEFT + 16).clamp(96, SIZE - 2 * PAD);
         let x = (SIZE - w) / 2;
 
-        let total = card_height * count + PAD * (count - 1);
+        let total: i32 = looks.iter().map(height_of).sum::<i32>() + PAD * (count - 1);
         let mut y = (SIZE - total) / 2;
-        for line in lines {
-            self.card(image, Rect { x, y, w, h: card_height }, line, size, layout);
-            y += card_height + PAD;
+        for (line, look) in lines.iter().zip(&looks) {
+            let h = height_of(look);
+            self.card(image, Rect { x, y, w, h }, line, *look, label_of(look), layout);
+            y += h + PAD;
         }
     }
 
     /// O texto de um sensor e, se houver fundo, o cartão escuro com um traço
     /// da cor do valor à esquerda.
-    fn card(&mut self, image: &mut RgbImage, rect: Rect, line: &OverlayLine, size: f32, layout: Layout) {
+    fn card(
+        &mut self,
+        image: &mut RgbImage,
+        rect: Rect,
+        line: &OverlayLine,
+        look: Look,
+        label_size: f32,
+        layout: Layout,
+    ) {
+        let Look { font, label_font, size, label_color, .. } = look;
         if let Some(keep) = self.backdrop.keep() {
             darken(image, rect, RADIUS, keep);
             let pill = (rect.h - 18).clamp(10, 30);
@@ -222,65 +390,91 @@ impl Painter {
         let center = rect.x as f32 + left as f32 + (rect.w - left) as f32 / 2.0;
         let inner = (rect.w - left - 8) as f32;
         let (top, height) = (rect.y as f32, rect.h as f32);
+        // O nome também encolhe para caber na largura do cartão. Na lista
+        // ele divide a linha com o valor, então a conta é feita lá.
+        let label_size = match layout {
+            Layout::List => label_size,
+            _ => self.fit(label_font, &line.label, inner, label_size),
+        };
 
         match layout {
             Layout::Large => {
                 // O valor é limitado pela altura do cartão, para não subir
                 // em cima do nome.
-                let label_size = (size * 0.8).floor().clamp(12.0, 24.0);
-                let value_size = self.fit(&line.text, inner, (size * 2.4).floor().min(64.0));
-                self.centered(image, &line.label, label_size, center, top + height * 0.20, LABEL_COLOR);
-                self.centered(image, &line.text, value_size, center, top + height * 0.64, line.color);
+                let value_size = self.fit(font, &line.text, inner, (size * 2.4).floor().min(64.0));
+                self.centered(image, label_font, &line.label, label_size, center, top + height * 0.20, label_color);
+                self.centered(image, font, &line.text, value_size, center, top + height * 0.64, line.color);
             }
             Layout::Grid => {
-                let label_size = (size * 0.55).floor().clamp(10.0, 18.0);
-                let value_size = self.fit(&line.text, inner, (size * 1.25).floor().min(height * 0.45));
-                self.centered(image, &line.label, label_size, center, top + 20.0, LABEL_COLOR);
-                self.centered(image, &line.text, value_size, center, top + height * 0.62, line.color);
+                let value_size = self.fit(font, &line.text, inner, (size * 1.25).floor().min(height * 0.45));
+                self.centered(image, label_font, &line.label, label_size, center, top + 20.0, label_color);
+                self.centered(image, font, &line.text, value_size, center, top + height * 0.62, line.color);
             }
             Layout::List => {
-                let label_size = (size * 0.62).floor().max(10.0);
-                let label_width = self.text_width(&line.label, label_size);
                 let gap = if line.label.is_empty() { 0.0 } else { 8.0 };
-                let total = label_width + gap + self.text_width(&line.text, size);
+                let value_size = self.fit(font, &line.text, inner, size);
+                let value_width = self.text_width(font, &line.text, value_size);
+                let label_size =
+                    self.fit(label_font, &line.label, (inner - gap - value_width).max(0.0), label_size);
+                let label_width = self.text_width(label_font, &line.label, label_size);
+                let total = label_width + gap + value_width;
                 let left = center - total / 2.0;
                 let middle = top + height / 2.0;
-                self.text(image, &line.label, label_size, left, middle, LABEL_COLOR);
-                self.text(image, &line.text, size, left + label_width + gap, middle, line.color);
+                self.text(image, label_font, &line.label, label_size, left, middle, label_color);
+                self.text(image, font, &line.text, value_size, left + label_width + gap, middle, line.color);
             }
             Layout::Compact => {
-                let label_size = compact_label_size(size);
-                let value_size = self.fit(&line.text, inner, size);
+                let value_size = self.fit(font, &line.text, inner, size);
                 let label_height = label_size + 6.0;
-                self.centered(image, &line.label, label_size, center, top + label_height / 2.0 + 1.0, LABEL_COLOR);
+                self.centered(image, label_font, &line.label, label_size, center, top + label_height / 2.0 + 1.0, label_color);
                 let middle = top + label_height + (height - label_height) / 2.0;
-                self.centered(image, &line.text, value_size, center, middle, line.color);
+                self.centered(image, font, &line.text, value_size, center, middle, line.color);
             }
         }
     }
 
     /// O maior tamanho, até `size`, em que o texto cabe na largura dada.
-    fn fit(&mut self, text: &str, max_width: f32, size: f32) -> f32 {
+    fn fit(&mut self, font: usize, text: &str, max_width: f32, size: f32) -> f32 {
         let mut size = size;
-        while size > MIN_FIT_SIZE && self.text_width(text, size) > max_width {
+        while size > MIN_FIT_SIZE && self.text_width(font, text, size) > max_width {
             size -= 1.0;
         }
         size.max(MIN_FIT_SIZE)
     }
 
-    fn text_width(&mut self, text: &str, size: f32) -> f32 {
-        text.chars().map(|ch| self.glyph(ch, size).0.advance_width).sum()
+    fn text_width(&mut self, font: usize, text: &str, size: f32) -> f32 {
+        text.chars().map(|ch| self.glyph(font, ch, size).0.advance_width).sum()
     }
 
     /// Escreve com o meio do texto no ponto (`center`, `middle`).
-    fn centered(&mut self, image: &mut RgbImage, text: &str, size: f32, center: f32, middle: f32, color: [u8; 3]) {
-        let left = center - self.text_width(text, size) / 2.0;
-        self.text(image, text, size, left, middle, color);
+    #[allow(clippy::too_many_arguments)]
+    fn centered(
+        &mut self,
+        image: &mut RgbImage,
+        font: usize,
+        text: &str,
+        size: f32,
+        center: f32,
+        middle: f32,
+        color: [u8; 3],
+    ) {
+        let left = center - self.text_width(font, text, size) / 2.0;
+        self.text(image, font, text, size, left, middle, color);
     }
 
     /// Escreve a partir de `left`, com a linha centrada na altura `middle`.
-    fn text(&mut self, image: &mut RgbImage, text: &str, size: f32, left: f32, middle: f32, color: [u8; 3]) {
-        let (ascent, descent) = match self.font.horizontal_line_metrics(size) {
+    #[allow(clippy::too_many_arguments)]
+    fn text(
+        &mut self,
+        image: &mut RgbImage,
+        font: usize,
+        text: &str,
+        size: f32,
+        left: f32,
+        middle: f32,
+        color: [u8; 3],
+    ) {
+        let (ascent, descent) = match self.fonts[font].1.horizontal_line_metrics(size) {
             Some(metrics) => (metrics.ascent, metrics.descent),
             None => (size, 0.0),
         };
@@ -292,7 +486,7 @@ impl Painter {
         let outline = self.backdrop == Backdrop::None;
         let mut pen = left;
         for ch in text.chars() {
-            let (metrics, coverage) = self.glyph(ch, size);
+            let (metrics, coverage) = self.glyph(font, ch, size);
             let x = pen.round() as i32 + metrics.xmin;
             let y = baseline - metrics.ymin - metrics.height as i32;
             if outline {
@@ -306,10 +500,20 @@ impl Painter {
     }
 
     /// A letra desenhada no tamanho pedido, vinda do cache quando possível.
-    fn glyph(&mut self, ch: char, size: f32) -> &(Metrics, Vec<u8>) {
-        let font = &self.font;
-        self.glyphs.entry((ch, size.to_bits())).or_insert_with(|| font.rasterize(ch, size))
+    fn glyph(&mut self, font: usize, ch: char, size: f32) -> &(Metrics, Vec<u8>) {
+        let face = &self.fonts[font].1;
+        self.glyphs.entry((font, ch, size.to_bits())).or_insert_with(|| face.rasterize(ch, size))
     }
+}
+
+/// Abre um arquivo de fonte. Caminho vazio, arquivo ausente ou inválido dão
+/// `None`.
+fn load_font(path: &str) -> Option<Font> {
+    if path.is_empty() {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    Font::from_bytes(bytes, FontSettings::default()).ok()
 }
 
 impl Default for Painter {
@@ -397,12 +601,12 @@ mod tests {
     const RED: [u8; 3] = [255, 0, 0];
 
     fn line(label: &str, text: &str, color: [u8; 3]) -> OverlayLine {
-        OverlayLine { label: label.into(), text: text.into(), color }
+        OverlayLine { label: label.into(), text: text.into(), color, ..OverlayLine::default() }
     }
 
     fn overlay(layout: Layout, count: usize) -> Overlay {
         let lines = (0..count).map(|_| line("CPU", "88%", WHITE)).collect();
-        Overlay { lines, layout, backdrop: Backdrop::Dark, font_size: 36 }
+        Overlay { lines, layout, backdrop: Backdrop::Dark, font_size: 36, font: String::new(), label_font: String::new(), ..Overlay::default() }
     }
 
     fn gray() -> RgbImage {
@@ -446,7 +650,7 @@ mod tests {
     #[test]
     fn value_and_mark_use_the_line_color() {
         let mut image = gray();
-        let data = Overlay { lines: vec![line("CPU", "97%", RED)], layout: Layout::Compact, backdrop: Backdrop::Dark, font_size: 36 };
+        let data = Overlay { lines: vec![line("CPU", "97%", RED)], layout: Layout::Compact, backdrop: Backdrop::Dark, font_size: 36, font: String::new(), label_font: String::new(), ..Overlay::default() };
         Painter::new().draw(&mut image, &data);
         assert!(count(&image, |p| p == RED) > 200);
         // O nome do sensor continua cinza-claro, não vermelho.
@@ -454,9 +658,92 @@ mod tests {
     }
 
     #[test]
+    fn label_takes_its_own_color_and_size() {
+        let draw = |label_size: u32, label_color: [u8; 3]| {
+            let mut image = gray();
+            let data = Overlay {
+                lines: vec![line("CPU", "97%", WHITE)],
+                backdrop: Backdrop::Dark,
+                font_size: 36,
+                label_size,
+                label_color,
+                ..Overlay::default()
+            };
+            Painter::new().draw(&mut image, &data);
+            image
+        };
+        // A cor escolhida troca a cinza-clara padrão.
+        let red = draw(0, RED);
+        assert!(count(&red, |p| p == RED) > 20);
+        assert_eq!(count(&red, |p| p == LABEL_COLOR), 0);
+        // Um nome maior ocupa mais pixels que o proporcional e que um menor.
+        let ink = |image: &RgbImage| count(image, |p| p == RED);
+        assert!(ink(&draw(32, RED)) > ink(&red));
+        assert!(ink(&draw(8, RED)) < ink(&red));
+    }
+
+    #[test]
+    fn big_labels_still_fit_four_sensors() {
+        for layout in [Layout::Compact, Layout::List, Layout::Grid] {
+            let mut image = gray();
+            let mut data = overlay(layout, 4);
+            data.font_size = 44;
+            data.label_size = 500;
+            Painter::new().draw(&mut image, &data);
+            for y in (0..10).chain(230..240) {
+                for x in 0..240 {
+                    assert_eq!(image.get_pixel(x, y).0, [100, 100, 100], "{layout:?} em ({x}, {y})");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_line_can_have_its_own_look() {
+        const BLUE: [u8; 3] = [0, 0, 255];
+        let draw = |style: LineStyle| {
+            let mut image = gray();
+            let mut data = overlay(Layout::Compact, 2);
+            data.lines[1] = OverlayLine { color: RED, style, ..line("RAM", "41%", RED) };
+            Painter::new().draw(&mut image, &data);
+            image
+        };
+        let plain = draw(LineStyle::default());
+        // Cor do nome só nessa linha: a outra continua cinza-clara.
+        let blue = draw(LineStyle { label_color: Some(BLUE), ..LineStyle::default() });
+        assert!(count(&blue, |p| p == BLUE) > 20);
+        assert!(count(&blue, |p| p == LABEL_COLOR) > 20);
+        // Valor menor só nessa linha: menos vermelho, o mesmo branco.
+        let small = draw(LineStyle { font_size: Some(14), ..LineStyle::default() });
+        assert!(count(&small, |p| p == RED) < count(&plain, |p| p == RED));
+        assert!(count(&small, |p| p == WHITE) > 100);
+
+        let arial = r"C:\Windows\Fonts\arial.ttf";
+        if std::path::Path::new(arial).exists() {
+            assert_ne!(draw(LineStyle { font: Some(arial.into()), ..LineStyle::default() }), plain);
+        }
+    }
+
+    #[test]
+    fn mixed_sizes_still_fit_inside_the_screen() {
+        for layout in [Layout::Compact, Layout::List, Layout::Grid] {
+            let mut image = gray();
+            let mut data = overlay(layout, 4);
+            data.lines[0].style = LineStyle { font_size: Some(64), label_size: Some(32), ..LineStyle::default() };
+            data.lines[2].style = LineStyle { font_size: Some(12), label_size: Some(8), ..LineStyle::default() };
+            Painter::new().draw(&mut image, &data);
+            for y in (0..10).chain(230..240) {
+                for x in 0..240 {
+                    assert_eq!(image.get_pixel(x, y).0, [100, 100, 100], "{layout:?} em ({x}, {y})");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn large_value_is_centered_in_its_text_area() {
         let mut image = RgbImage::new(240, 240);
-        let data = Overlay { lines: vec![line("", "88%", WHITE)], layout: Layout::Large, backdrop: Backdrop::Dark, font_size: 36 };
+        let data = Overlay { lines: vec![line("", "88%", WHITE)], layout: Layout::Large, backdrop: Backdrop::Dark, font_size: 36, font: String::new(), label_font: String::new(), ..Overlay::default() };
         Painter::new().draw(&mut image, &data);
         // Ignora o traço de cor, que fica à esquerda de x = 28.
         let lit: Vec<u32> = image
@@ -491,18 +778,73 @@ mod tests {
     #[test]
     fn long_values_shrink_to_fit_the_card() {
         let mut painter = Painter::new();
-        let size = painter.fit("123456789 GHz", 80.0, 60.0);
+        let size = painter.fit(0, "123456789 GHz", 80.0, 60.0);
         assert!(size < 60.0);
-        assert!(painter.text_width("123456789 GHz", size) <= 80.0 || size == MIN_FIT_SIZE);
+        assert!(painter.text_width(0, "123456789 GHz", size) <= 80.0 || size == MIN_FIT_SIZE);
         // Texto curto fica no tamanho pedido.
-        assert_eq!(painter.fit("5%", 200.0, 30.0), 30.0);
+        assert_eq!(painter.fit(0, "5%", 200.0, 30.0), 30.0);
+    }
+
+    #[test]
+    fn another_font_changes_the_drawing_and_a_bad_one_falls_back() {
+        let draw = |painter: &mut Painter, font: &str| {
+            let mut image = RgbImage::new(240, 240);
+            let data = Overlay {
+                lines: vec![line("CPU", "88%", WHITE)],
+                layout: Layout::Compact,
+                backdrop: Backdrop::None,
+                font_size: 36,
+                font: font.to_string(),
+                label_font: String::new(),
+                ..Overlay::default()
+            };
+            painter.draw(&mut image, &data);
+            image
+        };
+        let mut painter = Painter::new();
+        let embedded = draw(&mut painter, "");
+        // Um arquivo que não existe não derruba nada: sai a fonte do app.
+        assert_eq!(draw(&mut painter, r"C:\nao-existe\fonte.ttf"), embedded);
+
+        let arial = r"C:\Windows\Fonts\arial.ttf";
+        if std::path::Path::new(arial).exists() {
+            assert_ne!(draw(&mut painter, arial), embedded);
+            // E volta ao normal quando o campo fica vazio de novo.
+            assert_eq!(draw(&mut painter, ""), embedded);
+        }
+    }
+
+    #[test]
+    fn label_font_changes_only_the_name() {
+        let arial = r"C:\Windows\Fonts\arial.ttf";
+        if !std::path::Path::new(arial).exists() {
+            return;
+        }
+        let draw = |label: &str, text: &str, label_font: &str| {
+            let mut image = RgbImage::new(240, 240);
+            let data = Overlay {
+                lines: vec![line(label, text, WHITE)],
+                layout: Layout::Compact,
+                backdrop: Backdrop::None,
+                font_size: 36,
+                font: String::new(),
+                label_font: label_font.to_string(),
+                ..Overlay::default()
+            };
+            Painter::new().draw(&mut image, &data);
+            image
+        };
+        // Com nome, a fonte do nome muda o desenho.
+        assert_ne!(draw("CPU", "88%", arial), draw("CPU", "88%", ""));
+        // Sem nome, só há o valor, que não usa essa fonte.
+        assert_eq!(draw("", "88%", arial), draw("", "88%", ""));
     }
 
     #[test]
     fn font_size_out_of_range_is_clamped() {
         for font_size in [0, 500] {
             let mut image = gray();
-            let data = Overlay { lines: vec![line("CPU", "88%", WHITE)], layout: Layout::Compact, backdrop: Backdrop::Dark, font_size };
+            let data = Overlay { lines: vec![line("CPU", "88%", WHITE)], layout: Layout::Compact, backdrop: Backdrop::Dark, font_size, font: String::new(), label_font: String::new(), ..Overlay::default() };
             Painter::new().draw(&mut image, &data);
             assert!(count(&image, |p| p == WHITE) > 20);
         }

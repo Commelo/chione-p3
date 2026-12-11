@@ -41,9 +41,35 @@ pub fn open(path: impl AsRef<Path>) -> Result<Box<dyn FrameSource>, ImageError> 
         .is_some_and(|ext| ext.eq_ignore_ascii_case("gif"));
     if is_gif {
         Ok(Box::new(GifSource::open(path)?))
+    } else if crate::video::is_video(path) {
+        Ok(Box::new(crate::video::VideoSource::open(path)?))
     } else {
         Ok(Box::new(StillSource::open(path)?))
     }
+}
+
+/// Todos os quadros de um arquivo, uma vez só: os de um GIF, na ordem, ou
+/// o único de uma imagem parada. Serve para gravar na memória do display.
+pub fn all_frames(path: impl AsRef<Path>) -> Result<Vec<SourceFrame>, ImageError> {
+    let path = path.as_ref();
+    let is_gif = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("gif"));
+    if !is_gif {
+        return Ok(vec![StillSource::open(path)?.next_frame()?]);
+    }
+    let mut frames = Vec::new();
+    for frame in decode(path)? {
+        let frame = frame?;
+        let delay = Duration::from(frame.delay());
+        let delay = if delay.is_zero() { DEFAULT_DELAY } else { delay.max(MIN_DELAY) };
+        frames.push(SourceFrame { image: fit(&frame.into_buffer()), delay });
+    }
+    if frames.is_empty() {
+        return Err(empty_gif());
+    }
+    Ok(frames)
 }
 
 /// Uma imagem parada.

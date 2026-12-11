@@ -1,8 +1,11 @@
 /target
+/dist
 /sensorworker/bin/
 /sensorworker/obj/
 *.log
 config.toml
+# A configuração de compilação do cargo entra no repositório.
+!/.cargo/config.toml
 
 # Assets extraídos do app oficial e arquivos pessoais nunca entram no repositório.
 /assets/originais/

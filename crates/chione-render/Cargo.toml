@@ -11,3 +11,15 @@ chione-proto = { path = "../chione-proto" }
 image = { version = "0.25", default-features = false, features = ["gif", "png", "jpeg", "webp"] }
 # Desenha as letras do overlay a partir de uma fonte TrueType.
 fontdue = "0.9"
+# Leitor de vídeo do próprio Windows (Media Foundation), com decodificação
+# pela placa de vídeo. O `windows-sys` não cobre COM, por isso esta crate.
+windows = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Media_MediaFoundation",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
+] }

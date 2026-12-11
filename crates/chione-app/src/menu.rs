@@ -80,8 +80,11 @@ pub enum Action {
     ToggleSensor(String),
     /// Abre o processo auxiliar só para listar os sensores avançados.
     ScanAdvanced,
+    ToggleScanExtras,
     RelaunchElevated,
     ToggleAutostart,
+    /// Abre a janela de configuração, que é outro programa.
+    OpenSettings,
     Layout(Layout),
     Backdrop(Backdrop),
     FontSize(u32),
@@ -94,9 +97,10 @@ pub struct AppMenu {
     pub menu: Menu,
     status: MenuItem,
     animated_menu: Submenu,
+    videos_menu: Submenu,
     stills_menu: Submenu,
     /// Os arquivos da pasta de fundos; o último campo diz se é animado.
-    backgrounds: Vec<(PathBuf, CheckMenuItem, bool)>,
+    backgrounds: Vec<(PathBuf, CheckMenuItem, usize)>,
     overlay: CheckMenuItem,
     sensors: Vec<(&'static str, CheckMenuItem)>,
     sensor_menu: Submenu,
@@ -106,6 +110,7 @@ pub struct AppMenu {
     /// no menu; recriados quando a lista de sensores chega.
     advanced_rows: Vec<Box<dyn IsMenuItem>>,
     advanced: Vec<(String, CheckMenuItem)>,
+    scan_extras: CheckMenuItem,
     autostart: CheckMenuItem,
     layouts: Vec<(Layout, CheckMenuItem)>,
     backdrops: Vec<(Backdrop, CheckMenuItem)>,
@@ -160,6 +165,33 @@ fn kind_name(kind: &str) -> &str {
     }
 }
 
+/// O que o menu acrescenta ao nome de um sensor escolhido que ficou fora da
+/// tela porque o layout não comporta mais.
+const HIDDEN_MARK: &str = "  (não cabe no layout)";
+
+/// Marca um sensor conforme a configuração e avisa quando ele está
+/// escolhido, mas além do que o layout mostra.
+fn mark_sensor(item: &CheckMenuItem, id: &str, overlay: &OverlayConfig) {
+    let position = overlay.sensors.iter().position(|chosen| chosen == id);
+    item.set_checked(position.is_some());
+    let hidden = position.is_some_and(|position| position >= overlay.capacity());
+    let text = item.text();
+    let wanted = sensor_text(&text, hidden);
+    if wanted != text {
+        item.set_text(wanted);
+    }
+}
+
+/// O nome do sensor no menu, com ou sem o aviso de que está fora da tela.
+fn sensor_text(text: &str, hidden: bool) -> String {
+    let base = text.strip_suffix(HIDDEN_MARK).unwrap_or(text);
+    if hidden {
+        format!("{base}{HIDDEN_MARK}")
+    } else {
+        base.to_string()
+    }
+}
+
 impl AppMenu {
     /// `elevated` diz se o app roda como administrador.
     pub fn new(elevated: bool) -> Result<Self> {
@@ -173,8 +205,10 @@ impl AppMenu {
         // Fundos: os arquivos da pasta de fundos, preenchidos depois.
         let backgrounds_menu = Submenu::new("Fundos", true);
         let animated_menu = Submenu::new("Animados", false);
+        let videos_menu = Submenu::new("Vídeos", false);
         let stills_menu = Submenu::new("Estáticos", false);
         backgrounds_menu.append(&animated_menu)?;
+        backgrounds_menu.append(&videos_menu)?;
         backgrounds_menu.append(&stills_menu)?;
         backgrounds_menu.append(&PredefinedMenuItem::separator())?;
         backgrounds_menu.append(&MenuItem::with_id("bgopen", "Abrir a pasta de fundos", true, None))?;
@@ -213,6 +247,14 @@ impl AppMenu {
         };
         advanced_menu.append(&MenuItem::new(note, false, None))?;
         advanced_menu.append(&MenuItem::with_id("scan", "Procurar sensores", true, None))?;
+        let scan_extras = CheckMenuItem::with_id(
+            "scanextras",
+            "Incluir fonte, nobreak e controladoras na busca",
+            true,
+            false,
+            None,
+        );
+        advanced_menu.append(&scan_extras)?;
         advanced_menu.append(&MenuItem::with_id(
             "elevate",
             "Reiniciar como administrador",
@@ -281,6 +323,7 @@ impl AppMenu {
         menu.append(&exit_menu)?;
 
         menu.append(&PredefinedMenuItem::separator())?;
+        menu.append(&MenuItem::with_id("settings", "Configurações...", true, None))?;
         let autostart =
             CheckMenuItem::with_id("autostart", "Iniciar com o Windows", true, false, None);
         menu.append(&autostart)?;
@@ -290,6 +333,7 @@ impl AppMenu {
             menu,
             status,
             animated_menu,
+            videos_menu,
             stills_menu,
             backgrounds: Vec::new(),
             overlay,
@@ -298,6 +342,7 @@ impl AppMenu {
             advanced_at,
             advanced_rows: Vec::new(),
             advanced: Vec::new(),
+            scan_extras,
             autostart,
             layouts,
             backdrops,
@@ -321,8 +366,10 @@ impl AppMenu {
             "overlay" => return Some(Action::ToggleOverlay),
             "colorbyvalue" => return Some(Action::ToggleColorByValue),
             "scan" => return Some(Action::ScanAdvanced),
+            "scanextras" => return Some(Action::ToggleScanExtras),
             "elevate" => return Some(Action::RelaunchElevated),
             "autostart" => return Some(Action::ToggleAutostart),
+            "settings" => return Some(Action::OpenSettings),
             _ => {}
         }
         // Os outros identificadores têm a forma "tipo:valor".
@@ -355,19 +402,22 @@ impl AppMenu {
 
     /// Refaz as listas de fundos com o que há na pasta.
     pub fn set_backgrounds(&mut self, found: &Backgrounds) -> Result<()> {
-        for (_, item, animated) in self.backgrounds.drain(..) {
-            let submenu = if animated { &self.animated_menu } else { &self.stills_menu };
-            submenu.remove(&item)?;
+        let groups = [
+            (&found.animated, &self.animated_menu),
+            (&found.videos, &self.videos_menu),
+            (&found.stills, &self.stills_menu),
+        ];
+        for (_, item, group) in self.backgrounds.drain(..) {
+            groups[group].1.remove(&item)?;
         }
-        let groups = [(&found.animated, &self.animated_menu, true), (&found.stills, &self.stills_menu, false)];
-        for (paths, submenu, animated) in groups {
+        for (group, (paths, submenu)) in groups.into_iter().enumerate() {
             for path in paths {
                 // O menu mostra o nome do arquivo sem a extensão.
                 let name = path.file_stem().unwrap_or(path.as_os_str()).to_string_lossy();
                 let id = format!("bg:{}", self.backgrounds.len());
                 let item = CheckMenuItem::with_id(id, name, true, false, None);
                 submenu.append(&item)?;
-                self.backgrounds.push((path.clone(), item, animated));
+                self.backgrounds.push((path.clone(), item, group));
             }
             submenu.set_enabled(!paths.is_empty());
         }
@@ -385,7 +435,10 @@ impl AppMenu {
     ///
     /// Eles ficam na mesma lista dos outros sensores, para escolher tudo em
     /// um lugar só. Cada peça do PC começa com uma linha e o nome dela.
-    pub fn set_advanced(&mut self, catalog: &[LhmSensor]) -> Result<()> {
+    ///
+    /// `chosen` é a lista que o usuário montou na janela de configuração;
+    /// sem ela, entram os sensores mais comuns.
+    pub fn set_advanced(&mut self, catalog: &[LhmSensor], chosen: Option<&[String]>) -> Result<()> {
         for row in self.advanced_rows.drain(..) {
             self.sensor_menu.remove(row.as_ref())?;
         }
@@ -393,7 +446,11 @@ impl AppMenu {
 
         // Agrupa por peça, mantendo a ordem em que cada uma aparece.
         let mut groups: Vec<(&str, Vec<&LhmSensor>)> = Vec::new();
-        for sensor in catalog.iter().filter(|sensor| sensor.in_menu()) {
+        let listed = |sensor: &&LhmSensor| match chosen {
+            Some(ids) => ids.contains(&sensor.full_id()),
+            None => sensor.in_menu(),
+        };
+        for sensor in catalog.iter().filter(listed) {
             match groups.iter_mut().find(|(hardware, _)| *hardware == sensor.hardware) {
                 Some((_, sensors)) => sensors.push(sensor),
                 None => groups.push((&sensor.hardware, vec![sensor])),
@@ -439,16 +496,17 @@ impl AppMenu {
     pub fn show_config(&self, display: &DisplayConfig, overlay: &OverlayConfig) {
         self.overlay.set_checked(overlay.enabled);
         for (id, item) in &self.sensors {
-            item.set_checked(overlay.sensors.iter().any(|chosen| chosen == id));
+            mark_sensor(item, id, overlay);
         }
         for (id, item) in &self.advanced {
-            item.set_checked(overlay.sensors.contains(id));
+            mark_sensor(item, id, overlay);
         }
         mark(&self.layouts, &Layout::from_name(&overlay.layout).unwrap_or_default());
         mark(&self.backdrops, &Backdrop::from_name(&overlay.backdrop).unwrap_or_default());
         mark(&self.font_sizes, &overlay.font_size);
         mark(&self.text_colors, &overlay.color);
         self.color_by_value.set_checked(overlay.color_by_value);
+        self.scan_extras.set_checked(overlay.scan_extras);
         mark(&self.fps, &display.max_fps);
         for (value, item) in &self.on_exit {
             item.set_checked(*value == display.on_exit);
@@ -457,5 +515,20 @@ impl AppMenu {
 
     pub fn set_status(&self, text: &str) {
         self.status.set_text(text);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hidden_sensor_gets_the_mark_once() {
+        let marked = sensor_text("TEMP CPU", true);
+        assert_eq!(marked, format!("TEMP CPU{HIDDEN_MARK}"));
+        // Marcar de novo não repete o aviso; desmarcar devolve o nome.
+        assert_eq!(sensor_text(&marked, true), marked);
+        assert_eq!(sensor_text(&marked, false), "TEMP CPU");
+        assert_eq!(sensor_text("TEMP CPU", false), "TEMP CPU");
     }
 }

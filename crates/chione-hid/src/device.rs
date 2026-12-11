@@ -10,7 +10,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use chione_proto::{DisplayState, Rotation};
+use chione_proto::{DisplayState, Lighting, Rotation};
 use chione_render::overlay::{Overlay, Painter};
 use chione_render::source::{self, FrameSource, SolidSource};
 use hidapi::HidApi;
@@ -42,6 +42,10 @@ pub enum Command {
     MaxFps(u32),
     Brightness(u8),
     Rotation(Rotation),
+    /// A iluminação das ventoinhas e da bomba.
+    Lighting(Lighting),
+    /// Grava o arquivo na memória do display, sem o texto dos sensores.
+    Store(PathBuf),
     /// O que o display mostra depois que o app fecha: `None` deixa o último
     /// quadro parado; `Some(0)` é a animação de fábrica e `Some(1)` o
     /// conteúdo que o usuário gravou na memória do display.
@@ -60,8 +64,12 @@ pub enum Event {
     State(DisplayState),
     /// O arquivo pedido não pôde ser aberto ou lido.
     SourceFailed(String),
-    /// Um pedido de brilho ou rotação falhou.
+    /// Um pedido de brilho, rotação ou iluminação falhou.
     CommandFailed(String),
+    /// O arquivo foi gravado na memória do display, com este número de quadros.
+    Stored(usize),
+    /// A gravação na memória do display falhou.
+    StoreFailed(String),
 }
 
 /// Controle da thread do display.
@@ -285,6 +293,8 @@ impl Worker {
             Command::Rotation(rotation) => {
                 self.change_state(|display, now| display.set_state(rotation, now.brightness))
             }
+            Command::Lighting(lighting) => self.set_lighting(lighting),
+            Command::Store(path) => self.store(&path),
             Command::OnExit(picture) => self.on_exit = picture,
             Command::Quit => {}
         }
@@ -318,6 +328,35 @@ impl Worker {
         match result {
             Ok(state) => self.emit(Event::State(state)),
             Err(err) => self.emit(Event::CommandFailed(err.to_string())),
+        }
+    }
+
+    /// Muda a iluminação e volta ao modo live, como nas outras mudanças.
+    fn set_lighting(&mut self, lighting: Lighting) {
+        let Some(display) = &self.display else {
+            self.emit(Event::CommandFailed("o display não está conectado".into()));
+            return;
+        };
+        let result = display.set_lighting(lighting).and_then(|()| display.enter_live());
+        if let Err(err) = result {
+            self.emit(Event::CommandFailed(err.to_string()));
+        }
+    }
+
+    /// Grava o arquivo na memória do display. O envio de imagem fica parado
+    /// enquanto isso, porque é esta mesma thread que grava.
+    fn store(&mut self, path: &std::path::Path) {
+        let Some(display) = &self.display else {
+            self.emit(Event::StoreFailed("o display não está conectado".into()));
+            return;
+        };
+        let result = crate::stored_frames(path).and_then(|frames| {
+            display.store(&frames)?;
+            Ok(frames.len())
+        });
+        match result {
+            Ok(count) => self.emit(Event::Stored(count)),
+            Err(err) => self.emit(Event::StoreFailed(err.to_string())),
         }
     }
 

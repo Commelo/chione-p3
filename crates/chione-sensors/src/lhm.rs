@@ -4,7 +4,7 @@
 //! O processo auxiliar só roda enquanto há um [`LhmClient`] vivo. Uma thread
 //! própria conversa com ele, para o resto do app nunca ficar esperando.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::windows::process::CommandExt;
@@ -51,7 +51,63 @@ pub struct LhmSensor {
 pub struct Catalog {
     /// Sem administrador, parte dos sensores não aparece.
     pub admin: bool,
+    /// O processo abriu só as categorias em uso; a lista não é a completa
+    /// e não deve substituir a guardada.
+    #[serde(default)]
+    pub partial: bool,
     pub sensors: Vec<LhmSensor>,
+}
+
+/// As categorias de hardware que o processo auxiliar abre, ou `None` para
+/// todas.
+pub type Scope = Option<BTreeSet<&'static str>>;
+
+/// As categorias que a busca comum sonda. Fonte, bateria (onde aparece
+/// nobreak), medidor de potência e controladoras só entram a pedido.
+pub const MAIN_CATEGORIES: [&str; 5] = ["cpu", "gpu", "motherboard", "memory", "storage"];
+
+/// A categoria que o processo auxiliar precisa abrir para ler uma peça deste
+/// tipo. `None` para os tipos que só a abertura completa alcança.
+pub fn category(hardware_type: &str) -> Option<&'static str> {
+    match hardware_type {
+        "cpu" => Some("cpu"),
+        "motherboard" | "superio" | "embeddedcontroller" => Some("motherboard"),
+        "memory" => Some("memory"),
+        "storage" => Some("storage"),
+        "psu" => Some("psu"),
+        "battery" => Some("battery"),
+        "powermonitor" => Some("powermonitor"),
+        "cooler" => Some("controller"),
+        kind if kind.starts_with("gpu") => Some("gpu"),
+        _ => None,
+    }
+}
+
+/// As categorias necessárias para ler os sensores `ids` (sem o prefixo).
+/// Um sensor fora da lista conhecida pede a abertura completa.
+pub fn scope_for(ids: &[String], known: &[LhmSensor]) -> Scope {
+    ids.iter()
+        .map(|id| known.iter().find(|sensor| &sensor.id == id).and_then(|s| category(&s.hardware_type)))
+        .collect()
+}
+
+/// Junta a `found`, a lista de uma busca que sondou `scanned`, os sensores
+/// de `old` que essa busca não sondou.
+pub fn keep_unscanned(found: &mut Vec<LhmSensor>, old: &[LhmSensor], scanned: &Scope) {
+    let Some(scanned) = scanned else { return };
+    let kept = old
+        .iter()
+        .filter(|sensor| !category(&sensor.hardware_type).is_some_and(|c| scanned.contains(c)));
+    found.extend(kept.cloned());
+}
+
+/// Diz se um processo aberto com `open` já lê o que `needed` pede.
+fn covers(open: &Scope, needed: &Scope) -> bool {
+    match (open, needed) {
+        (None, _) => true,
+        (Some(_), None) => false,
+        (Some(open), Some(needed)) => needed.is_subset(open),
+    }
 }
 
 #[derive(Deserialize)]
@@ -179,11 +235,13 @@ struct Shared {
 pub struct LhmClient {
     shared: Arc<Shared>,
     thread: Thread,
+    scope: Scope,
     pub events: Receiver<LhmEvent>,
 }
 
 impl LhmClient {
-    pub fn spawn(worker: PathBuf) -> Self {
+    /// Abre o processo auxiliar com as categorias de `scope`.
+    pub fn spawn(worker: PathBuf, scope: Scope) -> Self {
         let shared = Arc::new(Shared {
             stop: AtomicBool::new(false),
             watch: Mutex::new((Vec::new(), true)),
@@ -191,8 +249,14 @@ impl LhmClient {
         });
         let (sender, events) = mpsc::channel();
         let for_thread = Arc::clone(&shared);
-        let handle = thread::spawn(move || run(&worker, &for_thread, &sender));
-        LhmClient { shared, thread: handle.thread().clone(), events }
+        let only = scope.as_ref().map(|set| set.iter().copied().collect::<Vec<_>>().join(","));
+        let handle = thread::spawn(move || run(&worker, only.as_deref(), &for_thread, &sender));
+        LhmClient { shared, thread: handle.thread().clone(), scope, events }
+    }
+
+    /// Diz se este processo já lê o que `needed` pede.
+    pub fn covers(&self, needed: &Scope) -> bool {
+        covers(&self.scope, needed)
     }
 
     /// Define quais sensores ler. Os identificadores vêm sem o prefixo.
@@ -220,10 +284,10 @@ impl Drop for LhmClient {
 }
 
 /// O corpo da thread: abre o processo e o reabre se ele cair.
-fn run(worker: &Path, shared: &Shared, events: &Sender<LhmEvent>) {
+fn run(worker: &Path, only: Option<&str>, shared: &Shared, events: &Sender<LhmEvent>) {
     let mut last_error = String::new();
     while !shared.stop.load(Ordering::Relaxed) {
-        let error = match session(worker, shared, events) {
+        let error = match session(worker, only, shared, events) {
             Ok(()) => break,
             Err(err) => err.to_string(),
         };
@@ -241,8 +305,17 @@ fn run(worker: &Path, shared: &Shared, events: &Sender<LhmEvent>) {
 
 /// Uma vida do processo auxiliar. Só devolve `Ok` quando o app pediu para
 /// parar; qualquer problema na conversa é um erro.
-fn session(worker: &Path, shared: &Shared, events: &Sender<LhmEvent>) -> io::Result<()> {
-    let mut child = Command::new(worker)
+fn session(
+    worker: &Path,
+    only: Option<&str>,
+    shared: &Shared,
+    events: &Sender<LhmEvent>,
+) -> io::Result<()> {
+    let mut command = Command::new(worker);
+    if let Some(only) = only {
+        command.args(["--only", only]);
+    }
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -371,15 +444,67 @@ mod tests {
     #[test]
     fn catalog_survives_saving_and_loading() {
         let path = std::env::temp_dir().join(format!("chione-lhm-{}.json", std::process::id()));
-        let catalog = Catalog { admin: true, sensors: vec![sensor("cpu", "Ryzen", "load", "CPU Total")] };
+        let catalog = Catalog {
+            admin: true,
+            partial: false,
+            sensors: vec![sensor("cpu", "Ryzen", "load", "CPU Total")],
+        };
         save_catalog(&path, &catalog).unwrap();
         assert_eq!(load_catalog(&path), Some(catalog));
         let _ = fs::remove_file(&path);
     }
 
     #[test]
+    fn scope_opens_only_what_the_chosen_sensors_need() {
+        let mut cpu = sensor("cpu", "Ryzen", "temperature", "Core (Tctl/Tdie)");
+        cpu.id = "/amdcpu/0/temperature/2".into();
+        let mut fan = sensor("gpuamd", "RX", "fan", "GPU Fan");
+        fan.id = "/gpu-amd/0/fan/0".into();
+        let mut psu = sensor("psu", "Corsair", "power", "Total");
+        psu.id = "/psu/0/power/0".into();
+        let known = [cpu, fan, psu];
+
+        let only_cpu = scope_for(&["/amdcpu/0/temperature/2".to_string()], &known);
+        assert_eq!(only_cpu, Some(BTreeSet::from(["cpu"])));
+        let both =
+            scope_for(&["/amdcpu/0/temperature/2".to_string(), "/gpu-amd/0/fan/0".to_string()], &known);
+        assert_eq!(both, Some(BTreeSet::from(["cpu", "gpu"])));
+        assert_eq!(scope_for(&["/psu/0/power/0".to_string()], &known), Some(BTreeSet::from(["psu"])));
+        // Sensor fora da lista conhecida pede tudo.
+        assert_eq!(scope_for(&["/novo/0".to_string()], &known), None);
+
+        // Quem abriu tudo serve a qualquer pedido; quem abriu parte, só ao
+        // que cabe nela.
+        assert!(covers(&None, &only_cpu));
+        assert!(covers(&both, &only_cpu));
+        assert!(!covers(&only_cpu, &both));
+        assert!(!covers(&only_cpu, &None));
+    }
+
+    #[test]
+    fn common_scan_keeps_the_extras_already_known() {
+        let old = [
+            sensor("cpu", "Ryzen", "load", "CPU Total"),
+            sensor("battery", "Nobreak", "level", "Charge Level"),
+            sensor("psu", "Corsair", "power", "Total"),
+        ];
+        let main: Scope = Some(MAIN_CATEGORIES.into());
+
+        // A busca comum troca o que sondou e mantém fonte e bateria.
+        let mut found = vec![sensor("cpu", "Ryzen", "temperature", "Core (Tctl/Tdie)")];
+        keep_unscanned(&mut found, &old, &main);
+        let names: Vec<&str> = found.iter().map(|sensor| sensor.name.as_str()).collect();
+        assert_eq!(names, ["Core (Tctl/Tdie)", "Charge Level", "Total"]);
+
+        // A busca completa não guarda nada do que havia antes.
+        let mut found = vec![sensor("cpu", "Ryzen", "temperature", "Core (Tctl/Tdie)")];
+        keep_unscanned(&mut found, &old, &None);
+        assert_eq!(found.len(), 1);
+    }
+
+    #[test]
     fn missing_worker_is_reported_once() {
-        let client = LhmClient::spawn(PathBuf::from(r"C:\nao\existe\sensorworker.exe"));
+        let client = LhmClient::spawn(PathBuf::from(r"C:\nao\existe\sensorworker.exe"), None);
         match client.events.recv_timeout(Duration::from_secs(5)) {
             Ok(LhmEvent::Failed(reason)) => assert!(reason.contains("não abriu"), "{reason}"),
             other => panic!("esperava uma falha, veio {other:?}"),

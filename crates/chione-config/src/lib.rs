@@ -3,6 +3,9 @@
 //! O arquivo é regravado a cada mudança, e não só ao sair: assim a escolha
 //! sobrevive a um desligamento brusco ou a fechar pelo Gerenciador de Tarefas.
 
+pub mod backgrounds;
+
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
 use std::io;
@@ -22,7 +25,68 @@ pub struct Config {
     pub display: DisplayConfig,
     pub source: SourceConfig,
     pub overlay: OverlayConfig,
+    pub lighting: LightingConfig,
 }
+
+/// A iluminação das ventoinhas e da bomba.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LightingConfig {
+    /// "keep" (o app não mexe na iluminação), "board" (segue o conector ARGB
+    /// da placa-mãe) ou "effect" (o efeito do cooler escolhido abaixo).
+    pub mode: String,
+    /// Código do efeito; ver [`LIGHT_EFFECTS`].
+    pub effect: u8,
+    /// De 0 a 7.
+    pub brightness: u8,
+    /// De 0 a 7.
+    pub speed: u8,
+    /// Inverte o sentido do efeito.
+    pub reversed: bool,
+}
+
+impl Default for LightingConfig {
+    fn default() -> Self {
+        LightingConfig { mode: "keep".into(), effect: 8, brightness: 7, speed: 4, reversed: false }
+    }
+}
+
+/// O efeito que apaga a iluminação.
+pub const LIGHT_OFF: u8 = 29;
+
+/// Os efeitos do cooler, com o código do protocolo e o nome mostrado.
+pub const LIGHT_EFFECTS: [(u8, &str); 30] = [
+    (0, "Cor fixa: vermelho"),
+    (1, "Cor fixa: verde"),
+    (2, "Cor fixa: azul"),
+    (3, "Cor fixa: ciano"),
+    (4, "Cor fixa: magenta"),
+    (5, "Cor fixa: amarelo"),
+    (6, "Cor fixa: branco"),
+    (8, "Arco-íris"),
+    (16, "Espectro 1"),
+    (23, "Espectro 2"),
+    (7, "Fluxo 1"),
+    (13, "Fluxo 2"),
+    (14, "Fluxo 3"),
+    (15, "Fluxo 4"),
+    (28, "Fluxo 5"),
+    (12, "Onda 1"),
+    (17, "Onda 2"),
+    (20, "Onda 3"),
+    (21, "Onda 4"),
+    (24, "Mistura 1"),
+    (25, "Mistura 2"),
+    (26, "Mistura 3"),
+    (18, "Neon 1"),
+    (19, "Neon 2"),
+    (22, "Neon 3"),
+    (27, "Neon 4"),
+    (9, "Pilha 1"),
+    (10, "Pilha 2"),
+    (11, "Pilha 3"),
+    (LIGHT_OFF, "Apagada"),
+];
 
 /// As leituras de sensores desenhadas por cima da imagem.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -37,10 +101,152 @@ pub struct OverlayConfig {
     pub backdrop: String,
     /// Tamanho do valor, em pixels.
     pub font_size: u32,
+    /// Caminho de um arquivo de fonte (.ttf, .otf ou .ttc). Vazio usa a
+    /// fonte que vem com o app.
+    pub font: String,
+    /// Fonte do nome do sensor. Vazio usa a mesma do valor.
+    pub label_font: String,
+    /// Tamanho do nome do sensor, em pixels. Zero deixa proporcional ao
+    /// tamanho do valor.
+    pub label_size: u32,
+    /// Cor do nome do sensor.
+    pub label_color: [u8; 3],
     /// Cor do valor.
     pub color: [u8; 3],
-    /// Troca a cor para amarelo e vermelho quando o valor está alto.
+    /// Troca a cor quando o valor está alto, pelos limites abaixo.
     pub color_by_value: bool,
+    /// Cores de atenção e de valor crítico.
+    pub warn_color: [u8; 3],
+    pub critical_color: [u8; 3],
+    /// Limites de atenção e de crítico para sensores de uso, em porcento.
+    pub percent_limits: [f32; 2],
+    /// Limites de atenção e de crítico para temperaturas, em graus Celsius.
+    pub temperature_limits: [f32; 2],
+    /// "Procurar sensores" também sonda fonte, bateria (onde aparece nobreak),
+    /// medidor de potência e controladoras.
+    pub scan_extras: bool,
+    /// Quais sensores avançados aparecem no menu da bandeja. Sem este campo
+    /// o app escolhe sozinho os mais comuns.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub menu_sensors: Option<Vec<String>>,
+    /// Nomes trocados pelo usuário, por identificador de sensor. Fica no fim
+    /// porque, no arquivo, vira uma seção própria.
+    pub labels: BTreeMap<String, String>,
+    /// Aparência própria de um sensor, por identificador. O que não estiver
+    /// aqui segue os campos gerais acima.
+    pub styles: BTreeMap<String, SensorStyle>,
+}
+
+/// O que um sensor tem de diferente do padrão geral. Campo ausente segue o
+/// padrão.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SensorStyle {
+    /// Fonte do valor. Texto vazio é a fonte que vem com o app.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_size: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<[u8; 3]>,
+    /// Fonte do nome. Texto vazio é a fonte que vem com o app.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label_font: Option<String>,
+    /// Zero deixa proporcional ao tamanho do valor.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label_size: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label_color: Option<[u8; 3]>,
+    /// Faixas de cor só deste sensor, no lugar de `color_by_value`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ranges: Option<Ranges>,
+}
+
+/// A partir de que valor a cor muda. Abaixo de `warn` vale a cor do valor.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Ranges {
+    /// Desligado, o sensor fica sempre na cor do valor.
+    pub enabled: bool,
+    pub warn: f32,
+    pub critical: f32,
+    pub warn_color: [u8; 3],
+    pub critical_color: [u8; 3],
+    /// O problema é o valor baixo, como em ventoinha e bomba: as cores
+    /// entram quando o valor fica igual ou abaixo dos limites.
+    pub inverted: bool,
+}
+
+/// Cor de atenção quando o usuário não escolhe outra.
+pub const WARN_COLOR: [u8; 3] = [255, 214, 64];
+/// Cor de valor alto quando o usuário não escolhe outra.
+pub const CRITICAL_COLOR: [u8; 3] = [255, 82, 82];
+
+impl Default for Ranges {
+    fn default() -> Self {
+        Ranges {
+            enabled: true,
+            warn: 75.0,
+            critical: 90.0,
+            warn_color: WARN_COLOR,
+            critical_color: CRITICAL_COLOR,
+            inverted: false,
+        }
+    }
+}
+
+impl Ranges {
+    /// A cor para o valor dado; `base` é a cor fora das faixas.
+    pub fn color(&self, value: f32, base: [u8; 3]) -> [u8; 3] {
+        if !self.enabled {
+            return base;
+        }
+        let reached = |limit: f32| if self.inverted { value <= limit } else { value >= limit };
+        if reached(self.critical) {
+            self.critical_color
+        } else if reached(self.warn) {
+            self.warn_color
+        } else {
+            base
+        }
+    }
+}
+
+impl OverlayConfig {
+    /// Quantos sensores o layout escolhido mostra.
+    pub fn capacity(&self) -> usize {
+        if self.layout == "large" {
+            1
+        } else {
+            4
+        }
+    }
+
+    /// Os sensores que aparecem na tela: os primeiros da lista, até onde o
+    /// layout comporta. Só estes são lidos.
+    pub fn shown_sensors(&self) -> &[String] {
+        &self.sensors[..self.sensors.len().min(self.capacity())]
+    }
+
+    /// A cor do valor de um sensor. `limits` são os limites de atenção e de
+    /// valor alto padrão do tipo dele, quando existem; valem se o sensor não
+    /// tiver faixas próprias e a cor por valor estiver ligada.
+    pub fn value_color(&self, id: &str, value: f32, limits: Option<(f32, f32)>) -> [u8; 3] {
+        let style = self.styles.get(id);
+        let base = style.and_then(|style| style.color).unwrap_or(self.color);
+        match (style.and_then(|style| style.ranges), limits) {
+            (Some(ranges), _) => ranges.color(value, base),
+            (None, Some((warn, critical))) if self.color_by_value => Ranges {
+                warn,
+                critical,
+                warn_color: self.warn_color,
+                critical_color: self.critical_color,
+                ..Ranges::default()
+            }
+            .color(value, base),
+            _ => base,
+        }
+    }
 }
 
 impl Default for OverlayConfig {
@@ -51,8 +257,20 @@ impl Default for OverlayConfig {
             layout: "compact".into(),
             backdrop: "none".into(),
             font_size: 36,
+            font: String::new(),
+            label_font: String::new(),
+            label_size: 0,
+            label_color: [215, 215, 215],
             color: [255, 255, 255],
             color_by_value: true,
+            warn_color: WARN_COLOR,
+            critical_color: CRITICAL_COLOR,
+            percent_limits: [75.0, 90.0],
+            temperature_limits: [70.0, 85.0],
+            scan_extras: false,
+            menu_sensors: None,
+            labels: BTreeMap::new(),
+            styles: BTreeMap::new(),
         }
     }
 }
@@ -87,6 +305,7 @@ impl Default for Config {
             display: DisplayConfig::default(),
             source: SourceConfig::default(),
             overlay: OverlayConfig::default(),
+            lighting: LightingConfig::default(),
         }
     }
 }
@@ -126,6 +345,32 @@ impl std::error::Error for ConfigError {}
 pub fn data_dir() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("APPDATA")?).join("ChioneP3"))
 }
+
+/// Arquivo em que o app da bandeja deixa as leituras atuais dos sensores
+/// enquanto a janela de configuração está aberta, para a prévia dela.
+/// Uma linha por sensor: `r,g,b<TAB>nome<TAB>valor`.
+pub const READINGS_FILE: &str = "leituras.txt";
+
+/// Arquivo que a janela de configuração regrava a cada segundo enquanto
+/// está aberta. É por ele que o app da bandeja sabe que há uma prévia para
+/// alimentar, seja quem for que abriu a janela.
+pub const WINDOW_FILE: &str = "janela-aberta";
+
+/// Arquivo que a janela de configuração cria para pedir ao app da bandeja
+/// uma busca de sensores. O app apaga o arquivo ao atender.
+pub const SCAN_FILE: &str = "buscar-sensores";
+
+/// Arquivo que a janela de configuração cria para pedir ao app da bandeja
+/// a gravação de um fundo na memória do display. Leva o caminho do arquivo
+/// a gravar. O app apaga o pedido ao atender.
+pub const STORE_FILE: &str = "gravar-memoria";
+
+/// Arquivo em que o app da bandeja deixa o resultado da gravação: "ok" ou
+/// o motivo da falha.
+pub const STORE_RESULT_FILE: &str = "gravar-memoria-resultado";
+
+/// O que o app escreve em [`STORE_RESULT_FILE`] quando a gravação dá certo.
+pub const STORE_OK: &str = "ok";
 
 impl Config {
     /// Lê o arquivo. Se ele não existir, devolve a configuração padrão.
@@ -183,6 +428,20 @@ impl Config {
             self.overlay.backdrop = OverlayConfig::default().backdrop;
         }
         self.overlay.font_size = self.overlay.font_size.clamp(12, 64);
+        let default = LightingConfig::default();
+        if !["keep", "board", "effect"].contains(&self.lighting.mode.as_str()) {
+            self.lighting.mode = default.mode;
+        }
+        if !LIGHT_EFFECTS.iter().any(|(code, _)| *code == self.lighting.effect) {
+            self.lighting.effect = default.effect;
+        }
+        self.lighting.brightness = self.lighting.brightness.min(7);
+        self.lighting.speed = self.lighting.speed.min(7);
+        // Aparência igual ao padrão não precisa ficar guardada.
+        self.overlay.styles.retain(|_, style| *style != SensorStyle::default());
+        for style in self.overlay.styles.values_mut() {
+            style.font_size = style.font_size.map(|size| size.clamp(12, 64));
+        }
     }
 }
 
@@ -220,9 +479,30 @@ mod tests {
                 layout: "grid".into(),
                 backdrop: "dark".into(),
                 font_size: 24,
+                font: r"C:\Windows\Fonts\arialbd.ttf".into(),
+                label_font: String::new(),
+                label_size: 18,
+                label_color: [255, 180, 0],
                 color: [0, 200, 255],
                 color_by_value: false,
+                warn_color: [10, 20, 30],
+                critical_color: [40, 50, 60],
+                percent_limits: [60.0, 80.0],
+                temperature_limits: [65.5, 95.0],
+                scan_extras: true,
+                menu_sensors: Some(vec!["lhm:/amdcpu/0/temperature/2".into()]),
+                labels: BTreeMap::from([("lhm:/amdcpu/0/temperature/2".to_string(), "CPU".to_string())]),
+                styles: BTreeMap::from([(
+                    "ram.used".to_string(),
+                    SensorStyle {
+                        font_size: Some(20),
+                        label_color: Some([1, 2, 3]),
+                        ranges: Some(Ranges { warn: 600.5, critical: 300.0, inverted: true, ..Ranges::default() }),
+                        ..SensorStyle::default()
+                    },
+                )]),
             },
+            lighting: LightingConfig::default(),
         };
         config.save(&path).unwrap();
         assert_eq!(Config::load(&path).unwrap(), config);
@@ -232,7 +512,11 @@ mod tests {
     #[test]
     fn saves_and_loads_a_solid_source() {
         let path = temp_path("solid");
-        let config = Config { source: SourceConfig::Solid { rgb: [1, 2, 3] }, ..Config::default() };
+        let config = Config {
+            source: SourceConfig::Solid { rgb: [1, 2, 3] },
+            lighting: LightingConfig { mode: "effect".into(), effect: 21, brightness: 3, speed: 6, reversed: true },
+            ..Config::default()
+        };
         config.save(&path).unwrap();
         assert_eq!(Config::load(&path).unwrap(), config);
         cleanup(&path);
@@ -254,13 +538,60 @@ mod tests {
     fn out_of_range_values_are_fixed() {
         let path = temp_path("range");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, "[display]\nbrightness = 90\nrotation = 45\n[overlay]\nlayout = \"x\"\nfont_size = 900\n").unwrap();
+        fs::write(
+            &path,
+            "[display]\nbrightness = 90\nrotation = 45\n[overlay]\nlayout = \"x\"\nfont_size = 900\n\
+             [lighting]\nmode = \"x\"\neffect = 200\nbrightness = 9\nspeed = 99\n",
+        )
+        .unwrap();
         let config = Config::load(&path).unwrap();
+        assert_eq!(config.lighting, LightingConfig { speed: 7, ..LightingConfig::default() });
         assert_eq!(config.display.brightness, MAX_BRIGHTNESS);
         assert_eq!(config.display.rotation, 0);
         assert_eq!(config.overlay.layout, "compact");
         assert_eq!(config.overlay.font_size, 64);
         cleanup(&path);
+    }
+
+    #[test]
+    fn layout_limits_the_sensors_shown() {
+        let ids: Vec<String> = (0..6).map(|n| format!("s{n}")).collect();
+        let mut overlay = OverlayConfig { sensors: ids, ..OverlayConfig::default() };
+        assert_eq!(overlay.shown_sensors().len(), 4);
+        overlay.layout = "large".into();
+        assert_eq!(overlay.shown_sensors(), ["s0".to_string()]);
+        overlay.sensors.clear();
+        assert!(overlay.shown_sensors().is_empty());
+    }
+
+    #[test]
+    fn value_color_follows_the_sensor_ranges() {
+        let white = [255, 255, 255];
+        let mut overlay = OverlayConfig::default();
+        // Sem faixas próprias: os limites padrão do tipo, se a opção geral
+        // estiver ligada.
+        assert_eq!(overlay.value_color("a", 80.0, Some((75.0, 90.0))), WARN_COLOR);
+        assert_eq!(overlay.value_color("a", 95.0, Some((75.0, 90.0))), CRITICAL_COLOR);
+        assert_eq!(overlay.value_color("a", 95.0, None), white);
+        overlay.color_by_value = false;
+        assert_eq!(overlay.value_color("a", 95.0, Some((75.0, 90.0))), white);
+
+        // Faixas próprias valem mesmo com a opção geral desligada.
+        let fan = Ranges {
+            warn: 600.0,
+            critical: 300.0,
+            warn_color: [1, 1, 1],
+            critical_color: [2, 2, 2],
+            inverted: true,
+            ..Ranges::default()
+        };
+        let style = SensorStyle { color: Some([9, 9, 9]), ranges: Some(fan), ..SensorStyle::default() };
+        overlay.styles.insert("fan".into(), style);
+        assert_eq!(overlay.value_color("fan", 1200.0, None), [9, 9, 9]);
+        assert_eq!(overlay.value_color("fan", 600.0, None), [1, 1, 1]);
+        assert_eq!(overlay.value_color("fan", 0.0, None), [2, 2, 2]);
+        overlay.styles.get_mut("fan").unwrap().ranges.as_mut().unwrap().enabled = false;
+        assert_eq!(overlay.value_color("fan", 0.0, None), [9, 9, 9]);
     }
 
     #[test]

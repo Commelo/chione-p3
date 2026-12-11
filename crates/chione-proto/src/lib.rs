@@ -208,6 +208,103 @@ pub fn parse_state(resp: &Feature) -> Result<DisplayState, ProtoError> {
     })
 }
 
+/// O nível mais alto de brilho e de velocidade da iluminação (de 0 a 7).
+pub const MAX_LIGHT_LEVEL: u8 = 7;
+
+/// A iluminação das ventoinhas e da bomba.
+///
+/// Os campos vêm da leitura do app oficial (CHIONE CAST 1.4.3.0), que mostra
+/// brilho e velocidade somando 1 ao valor do protocolo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Lighting {
+    /// `false` segue o conector ARGB da placa-mãe; `true` usa o efeito do
+    /// próprio cooler.
+    pub internal: bool,
+    /// Código do efeito; ver [`LIGHT_EFFECTS`].
+    pub effect: u8,
+    /// De 0 a 7.
+    pub brightness: u8,
+    /// De 0 a 7.
+    pub speed: u8,
+    /// Sentido do efeito: `false` para a direita, `true` para a esquerda.
+    pub reversed: bool,
+}
+
+/// Os efeitos que o app oficial oferece: código e nome, na ordem da lista
+/// dele. No firmware "1.18" ele esconde os estáticos 3, 4 e 5.
+pub const LIGHT_EFFECTS: [(u8, &str); 29] = [
+    (0, "Static 1"),
+    (1, "Static 2"),
+    (2, "Static 3"),
+    (3, "Static 4"),
+    (4, "Static 5"),
+    (5, "Static 6"),
+    (6, "Static 7"),
+    (8, "Rainbow"),
+    (16, "Spectrum 1"),
+    (23, "Spectrum 2"),
+    (7, "Flow 1"),
+    (13, "Flow 2"),
+    (14, "Flow 3"),
+    (15, "Flow 4"),
+    (28, "Flow 5"),
+    (12, "Wave 1"),
+    (17, "Wave 2"),
+    (20, "Wave 3"),
+    (21, "Wave 4"),
+    (24, "Mixing 1"),
+    (25, "Mixing 2"),
+    (26, "Mixing 3"),
+    (18, "Neon 1"),
+    (19, "Neon 2"),
+    (22, "Neon 3"),
+    (27, "Neon 4"),
+    (9, "Stack 1"),
+    (10, "Stack 2"),
+    (11, "Stack 3"),
+];
+/// O efeito que apaga a iluminação ("Dark" no app oficial).
+pub const LIGHT_OFF: u8 = 29;
+
+impl Lighting {
+    /// Efeito de cor parada: não tem velocidade nem sentido.
+    pub fn is_static(effect: u8) -> bool {
+        effect <= 6
+    }
+}
+
+/// Define a iluminação: `00 40 Nf Ef Br Sp Di 00 chk`.
+pub fn set_lighting(lighting: Lighting) -> Feature {
+    feature(
+        0x40,
+        lighting.internal as u8,
+        [
+            lighting.effect,
+            lighting.brightness.min(MAX_LIGHT_LEVEL),
+            lighting.speed.min(MAX_LIGHT_LEVEL),
+            lighting.reversed as u8,
+            0,
+        ],
+    )
+}
+
+/// Pede a iluminação atual, como o app oficial: `00 50 00 FF ...`.
+pub fn get_lighting() -> Feature {
+    feature(0x50, 0x00, [0xFF, 0, 0, 0, 0])
+}
+
+/// Interpreta a resposta de `get_lighting`. Nela o byte 5 é a velocidade,
+/// não a marca de comando aceito.
+pub fn parse_lighting(resp: &Feature) -> Lighting {
+    Lighting {
+        internal: resp[2] != 0,
+        effect: resp[3],
+        brightness: resp[4],
+        speed: resp[5],
+        reversed: resp[6] != 0,
+    }
+}
+
 /// Converte uma cor de 8 bits por canal em RGB565 little-endian.
 pub fn rgb565(r: u8, g: u8, b: u8) -> [u8; 2] {
     let v: u16 = ((r as u16 >> 3) << 11) | ((g as u16 >> 2) << 5) | (b as u16 >> 3);
@@ -247,9 +344,70 @@ pub fn packets(frame: &[u8]) -> Result<impl Iterator<Item = [u8; PACKET_LEN]> + 
     }))
 }
 
+/// O maior número de quadros que o app aceita gravar na memória do display.
+/// É o tamanho do maior GIF que acompanha o app oficial; a capacidade real
+/// da memória não é conhecida.
+pub const MAX_STORED_FRAMES: usize = 160;
+
+/// Avisa que vêm `frames` quadros para gravar na memória do display:
+/// `00 81 03 00 hi lo 00 00 chk`. A resposta precisa confirmar o comando.
+pub fn start_store(frames: u16) -> Feature {
+    let [hi, lo] = frames.to_be_bytes();
+    feature(0x81, 0x03, [0, hi, lo, 0, 0])
+}
+
+/// O intervalo de um quadro gravado, na unidade do display, a partir do
+/// intervalo em milissegundos. A conta é a do app oficial: nove vezes o
+/// intervalo do GIF em centésimos de segundo, com 20 para um centésimo e 90
+/// para zero. A unidade em si não é conhecida.
+pub fn stored_delay(millis: u64) -> u16 {
+    match millis / 10 {
+        0 => 90,
+        1 => 20,
+        centis => (centis * 9).min(u16::MAX as u64) as u16,
+    }
+}
+
+/// Os pacotes de um quadro para a memória do display. São os mesmos do modo
+/// live, mas o último leva o intervalo do quadro, em little-endian, logo
+/// depois dos 512 bytes de pixels.
+pub fn stored_packets(frame: &[u8], delay: u16) -> Result<Vec<[u8; PACKET_LEN]>, ProtoError> {
+    let mut all: Vec<[u8; PACKET_LEN]> = packets(frame)?.collect();
+    let used = FRAME_BYTES % PACKET_DATA;
+    if let Some(last) = all.last_mut() {
+        last[1 + used..1 + used + 2].copy_from_slice(&delay.to_le_bytes());
+    }
+    Ok(all)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn store_packets_carry_the_frame_delay() {
+        // 300 quadros: 0x012C em big-endian.
+        assert_eq!(start_store(300)[..8], [0x00, 0x81, 0x03, 0x00, 0x01, 0x2C, 0, 0]);
+        let frame = solid_frame(255, 255, 255);
+        let stored = stored_packets(&frame, 0x1234).unwrap();
+        assert_eq!(stored.len(), PACKETS_PER_FRAME);
+        // Os pacotes cheios são iguais aos do modo live.
+        let live: Vec<_> = packets(&frame).unwrap().collect();
+        assert_eq!(stored[..112], live[..112]);
+        // No último: 512 bytes de pixels, o intervalo e o resto zerado.
+        let last = stored[112];
+        assert_eq!(last[1..513], live[112][1..513]);
+        assert_eq!(last[513..515], [0x34, 0x12]);
+        assert!(last[515..].iter().all(|byte| *byte == 0));
+    }
+
+    #[test]
+    fn stored_delay_follows_the_official_app() {
+        assert_eq!(stored_delay(40), 36);
+        assert_eq!(stored_delay(100), 90);
+        assert_eq!(stored_delay(10), 20);
+        assert_eq!(stored_delay(0), 90);
+    }
 
     // Os vetores abaixo foram medidos no hardware ou lidos do app oficial.
 
@@ -261,6 +419,29 @@ mod tests {
     #[test]
     fn checksum_of_command_0x90() {
         assert_eq!(feature(0x90, 0, [0; 5])[8], 0x6F);
+    }
+
+    #[test]
+    fn lighting_packets() {
+        let rainbow = Lighting { internal: true, effect: 8, brightness: 7, speed: 4, reversed: true };
+        let pkt = set_lighting(rainbow);
+        assert_eq!(pkt[..8], [0x00, 0x40, 1, 8, 7, 4, 1, 0]);
+        assert_eq!(pkt[8], checksum(&pkt[..8]));
+        // Níveis acima de 7 não vão para o fio.
+        assert_eq!(set_lighting(Lighting { brightness: 200, speed: 9, ..rainbow })[4..6], [7, 7]);
+        assert_eq!(get_lighting()[..8], [0x00, 0x50, 0x00, 0xFF, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn parses_the_lighting_read_on_hardware() {
+        // Lido do cooler em 2026-12-10: seguindo a placa-mãe.
+        let read = parse_lighting(&[0x00, 0x50, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00]);
+        assert_eq!(read, Lighting { internal: false, effect: 0, brightness: 0, speed: 0, reversed: true });
+        // O que foi gravado volta igual na leitura.
+        let sent = Lighting { internal: true, effect: 21, brightness: 3, speed: 6, reversed: false };
+        let mut echo = set_lighting(sent);
+        echo[1] = 0x50;
+        assert_eq!(parse_lighting(&echo), sent);
     }
 
     #[test]

@@ -7,7 +7,7 @@ mod device;
 mod display;
 
 pub use device::{Command, Device, Event, SourceSpec};
-pub use display::Display;
+pub use display::{stored_frames, Display};
 pub use hidapi::HidApi;
 
 /// Erro que pode atravessar de uma thread para outra.
