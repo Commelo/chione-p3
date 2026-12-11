@@ -111,9 +111,13 @@ pub struct OverlayConfig {
     pub label_size: u32,
     /// Cor do nome do sensor.
     pub label_color: [u8; 3],
+    /// Os cinco campos a seguir são os valores de partida de um sensor: o
+    /// que vale enquanto ele não tem cor ou alerta próprios em `styles`. A
+    /// janela e o menu não os mostram; cor e alerta se escolhem por sensor.
     /// Cor do valor.
     pub color: [u8; 3],
-    /// Troca a cor quando o valor está alto, pelos limites abaixo.
+    /// Liga o alerta de partida para uso e temperatura. Ventoinha, potência
+    /// e os outros tipos começam sem alerta.
     pub color_by_value: bool,
     /// Cores de atenção e de valor crítico.
     pub warn_color: [u8; 3],
@@ -391,6 +395,15 @@ pub const STORE_RESULT_FILE: &str = "gravar-memoria-resultado";
 /// não informa o que tem gravado; uma gravação feita por outro programa
 /// não aparece aqui.
 pub const STORED_FILE: &str = "gravado-na-memoria";
+
+/// Arquivo que a janela de configuração cria para pedir ao app da bandeja
+/// que ligue ("1") ou desligue ("0") a abertura junto com o Windows. Quem
+/// faz é o app, que tem o privilégio para criar a tarefa agendada.
+pub const AUTOSTART_FILE: &str = "iniciar-com-windows";
+
+/// Arquivo em que o app da bandeja diz se a abertura junto com o Windows
+/// está ligada ("1") ou desligada ("0").
+pub const AUTOSTART_STATE_FILE: &str = "iniciar-com-windows-estado";
 
 /// O que o app escreve em [`STORE_RESULT_FILE`] quando a gravação dá certo.
 pub const STORE_OK: &str = "ok";

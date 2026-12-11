@@ -109,8 +109,8 @@ fn main() -> eframe::Result {
     };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([960.0, 640.0])
-            .with_min_inner_size([820.0, 520.0])
+            .with_inner_size([1180.0, 820.0])
+            .with_min_inner_size([940.0, 600.0])
             // O ícone da janela e da barra de tarefas, de `scripts/icone.py`.
             .with_icon(egui::IconData {
                 rgba: include_bytes!("../../../assets/icone-64.rgba").to_vec(),
@@ -123,6 +123,9 @@ fn main() -> eframe::Result {
         "Chione P3 (não oficial) - Configurações",
         options,
         Box::new(move |creation| {
+            // A janela é sempre escura; sem isto, com o Windows em modo claro
+            // para aplicativos, a barra de título ficaria branca.
+            creation.egui_ctx.set_theme(egui::ThemePreference::Dark);
             apply_theme(&creation.egui_ctx);
             let mut settings = Settings::new(&data_dir);
             if let Some(tab) = start_tab() {
@@ -170,6 +173,10 @@ const BACKGROUND: egui::Color32 = egui::Color32::from_rgb(13, 13, 13);
 const CARD: egui::Color32 = egui::Color32::from_rgb(24, 24, 26);
 const FIELD: egui::Color32 = egui::Color32::from_rgb(38, 38, 42);
 const FIELD_HOVER: egui::Color32 = egui::Color32::from_rgb(52, 52, 58);
+/// Os campos que ficam dentro de um bloco, que já tem a cor de `FIELD`:
+/// mais claros, para a caixa de marcar vazia e as listas não sumirem.
+const BLOCK_FIELD: egui::Color32 = egui::Color32::from_rgb(58, 58, 65);
+const BLOCK_FIELD_HOVER: egui::Color32 = egui::Color32::from_rgb(74, 74, 82);
 const ACCENT: egui::Color32 = egui::Color32::from_rgb(200, 30, 30);
 const TEXT: egui::Color32 = egui::Color32::from_rgb(232, 232, 236);
 const MUTED: egui::Color32 = egui::Color32::from_rgb(150, 150, 158);
@@ -238,18 +245,27 @@ fn apply_theme(ctx: &egui::Context) {
 
 /// Um bloco da janela: título e conteúdo sobre um cartão.
 fn card(ui: &mut egui::Ui, title: &str, content: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::new().fill(CARD).corner_radius(10).inner_margin(egui::Margin::same(14)).show(ui, |ui| {
+    egui::Frame::new().fill(CARD).corner_radius(10).inner_margin(egui::Margin::same(18)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.label(title_text(title, 15.0));
-        ui.add_space(2.0);
+        ui.add_space(6.0);
         content(ui);
     });
-    ui.add_space(4.0);
+    ui.add_space(10.0);
 }
 
 /// Texto na fonte da marca, usada nos títulos.
 fn title_text(text: &str, size: f32) -> egui::RichText {
     egui::RichText::new(text).font(egui::FontId::new(size, egui::FontFamily::Name("titulo".into())))
+}
+
+/// Dentro de um bloco, clareia os campos para aparecerem sobre o fundo dele.
+fn block_fields(ui: &mut egui::Ui) {
+    let widgets = &mut ui.visuals_mut().widgets;
+    widgets.inactive.bg_fill = BLOCK_FIELD;
+    widgets.inactive.weak_bg_fill = BLOCK_FIELD;
+    widgets.hovered.bg_fill = BLOCK_FIELD_HOVER;
+    widgets.hovered.weak_bg_fill = BLOCK_FIELD_HOVER;
 }
 
 /// A grade de "nome à esquerda, campo à direita" usada dentro dos cartões.
@@ -320,6 +336,11 @@ struct Settings {
     /// Pedido de gravação na memória do display e o resultado dele.
     store_path: PathBuf,
     store_result_path: PathBuf,
+    /// O pedido para abrir com o Windows, o arquivo em que o app diz como
+    /// está, e o que ele disse.
+    autostart_path: PathBuf,
+    autostart_state_path: PathBuf,
+    autostart: bool,
     /// A anotação do app sobre o que está gravado no display, e o que ela diz.
     stored_path: PathBuf,
     stored: Option<PathBuf>,
@@ -367,6 +388,9 @@ impl Settings {
             scan_note: None,
             store_path: data_dir.join(chione_config::STORE_FILE),
             store_result_path: data_dir.join(chione_config::STORE_RESULT_FILE),
+            autostart_path: data_dir.join(chione_config::AUTOSTART_FILE),
+            autostart: read_autostart(&data_dir.join(chione_config::AUTOSTART_STATE_FILE)),
+            autostart_state_path: data_dir.join(chione_config::AUTOSTART_STATE_FILE),
             stored: read_stored(&data_dir.join(chione_config::STORED_FILE)),
             stored_path: data_dir.join(chione_config::STORED_FILE),
             store_confirm: false,
@@ -394,6 +418,10 @@ impl Settings {
         // Precisa ter conteúdo: regravar um arquivo vazio não muda a data dele.
         let _ = std::fs::write(&self.window_path, b"aberta");
         self.live = read_live(&self.readings_path);
+        // Enquanto um pedido espera o app, vale o que a janela pediu.
+        if !self.autostart_path.exists() {
+            self.autostart = read_autostart(&self.autostart_state_path);
+        }
 
         // Arquivo novo ou apagado na pasta de fundos: refaz as miniaturas.
         let backgrounds_time = modified(&self.backgrounds_dir);
@@ -529,10 +557,6 @@ impl Settings {
         card(ui, "Sensores na tela", |ui| {
             let overlay = &mut self.config.overlay;
             fields(ui, "home-overlay", |ui| {
-                ui.label("Mostrar os sensores");
-                ui.checkbox(&mut overlay.enabled, "");
-                ui.end_row();
-
                 layout_rows(ui, "home-layout", overlay);
             });
             letters(ui, "home-letters", overlay, None);
@@ -639,13 +663,9 @@ impl Settings {
     fn text_tab(&mut self, ui: &mut egui::Ui) {
         let overlay = &mut self.config.overlay;
         let fonts = &self.fonts;
-        hint(ui, "Vale para todos os sensores. Para um sensor ter aparência diferente, use \"Personalizar\" na aba \"Sensores\".");
+        hint(ui, "Vale para todos os sensores. A cor do valor e os alertas são de cada sensor, na aba \"Sensores\".");
         card(ui, "Na tela", |ui| {
             fields(ui, "overlay", |ui| {
-                ui.label("Mostrar os sensores");
-                ui.checkbox(&mut overlay.enabled, "");
-                ui.end_row();
-
                 layout_rows(ui, "layout", overlay);
 
                 ui.label("Atrás do texto");
@@ -654,33 +674,6 @@ impl Settings {
             });
         });
         card(ui, "Letras", |ui| letters(ui, "letters", overlay, Some(fonts)));
-        card(ui, "Cor de alerta", |ui| {
-            ui.checkbox(&mut overlay.color_by_value, "Trocar a cor do valor quando ele está alto");
-            if overlay.color_by_value {
-                egui::Grid::new("ranges").num_columns(3).min_col_width(80.0).spacing([16.0, 10.0]).show(ui, |ui| {
-                    ui.label("");
-                    ui.label(title_text("Atenção", 13.0));
-                    ui.label(title_text("Crítico", 13.0));
-                    ui.end_row();
-
-                    ui.label("Cor");
-                    ui.color_edit_button_srgb(&mut overlay.warn_color);
-                    ui.color_edit_button_srgb(&mut overlay.critical_color);
-                    ui.end_row();
-
-                    ui.label("Uso, a partir de");
-                    ui.add(egui::DragValue::new(&mut overlay.percent_limits[0]).speed(1.0).suffix(" %"));
-                    ui.add(egui::DragValue::new(&mut overlay.percent_limits[1]).speed(1.0).suffix(" %"));
-                    ui.end_row();
-
-                    ui.label("Temperatura, a partir de");
-                    ui.add(egui::DragValue::new(&mut overlay.temperature_limits[0]).speed(1.0).suffix(" °C"));
-                    ui.add(egui::DragValue::new(&mut overlay.temperature_limits[1]).speed(1.0).suffix(" °C"));
-                    ui.end_row();
-                });
-                hint(ui, "Ventoinha, potência e outros tipos não têm alerta geral: defina em \"Personalizar\", na aba \"Sensores\".");
-            }
-        });
     }
 
     fn sensors_tab(&mut self, ui: &mut egui::Ui) {
@@ -732,7 +725,7 @@ impl Settings {
             }
             ui.horizontal(|ui| {
                 let marked = overlay.menu_sensors.as_ref().map_or(0, Vec::len);
-                hint(ui, &format!("\"No menu\" faz o sensor aparecer também no menu da bandeja. Marcados: {marked}."));
+                hint(ui, &format!("\"Adicionar\" põe o sensor no display. \"No menu\" só o lista no menu da bandeja. No menu: {marked}."));
                 if marked > 0 && ui.small_button("Tirar todos do menu").clicked() {
                     overlay.menu_sensors = None;
                 }
@@ -805,42 +798,171 @@ fn edit_style(overlay: &mut OverlayConfig, id: &str, change: impl FnOnce(&mut Se
     }
 }
 
-/// Tamanho e cor do valor e do nome, lado a lado; com `fonts`, também a
-/// fonte de cada um.
+/// As letras do overlay, em dois blocos: o valor e o que vai ao lado dele
+/// (texto, ícone ou os dois, conforme o estilo). Cada bloco leva um exemplo
+/// com a parte de que trata acesa. Com `fonts`, também a escolha da fonte.
 fn letters(ui: &mut egui::Ui, id: &str, overlay: &mut OverlayConfig, fonts: Option<&[SystemFont]>) {
-    egui::Grid::new(id).num_columns(3).min_col_width(80.0).spacing([16.0, 10.0]).show(ui, |ui| {
-        ui.label("");
-        ui.label(title_text("Valor", 13.0));
-        ui.label(title_text("Nome do sensor", 13.0));
-        ui.end_row();
-
-        if let Some(fonts) = fonts {
-            ui.label("Fonte");
-            font_choice(ui, "font", &mut overlay.font, fonts, "Outfit (a do app)", 190.0);
-            font_choice(ui, "label_font", &mut overlay.label_font, fonts, "A mesma do valor", 190.0);
+    let mode = Layout::from_name(&overlay.layout).unwrap_or_default().mode();
+    // No exemplo, o valor usa a cor do primeiro sensor da lista.
+    let first = overlay.sensors.first().and_then(|id| overlay.styles.get(id)).and_then(|style| style.color);
+    let value_color = first.unwrap_or(overlay.color);
+    let label_color = overlay.label_color;
+    // Sem a escolha de fonte é a página inicial, que mostra a versão enxuta:
+    // uma linha para o valor e outra para o que vai ao lado, cada uma com
+    // um exemplo pequeno.
+    if fonts.is_none() {
+        let side = match mode {
+            Mode::Text => "Texto",
+            Mode::Icons => "Ícone",
+            Mode::Both => "Ícone e texto",
+        };
+        egui::Grid::new(id).num_columns(3).spacing([14.0, 8.0]).show(ui, |ui| {
+            ui.label(title_text("Valor", 14.0));
+            letters_sample(ui, mode, true, value_color, label_color, 0.7);
+            ui.horizontal(|ui| {
+                ui.label("Tamanho");
+                ui.add(egui::DragValue::new(&mut overlay.font_size).range(12..=64).suffix(" px"));
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new("Cor: em cada sensor").color(MUTED));
+            });
             ui.end_row();
-        }
 
-        ui.label("Tamanho");
-        ui.add(egui::DragValue::new(&mut overlay.font_size).range(12..=64).suffix(" px"));
-        ui.horizontal(|ui| {
-            // Zero no arquivo quer dizer proporcional ao valor.
-            let mut auto = overlay.label_size == 0;
-            if ui.checkbox(&mut auto, "Automático").changed() {
-                overlay.label_size = if auto { 0 } else { DEFAULT_LABEL_SIZE };
-            }
-            if !auto {
-                let range = MIN_LABEL_SIZE..=MAX_LABEL_SIZE;
-                ui.add(egui::DragValue::new(&mut overlay.label_size).range(range).suffix(" px"));
-            }
+            ui.label(title_text(side, 14.0));
+            letters_sample(ui, mode, false, value_color, label_color, 0.7);
+            ui.horizontal(|ui| {
+                if mode != Mode::Icons {
+                    ui.label("Tamanho");
+                    // Zero no arquivo quer dizer proporcional ao valor.
+                    let mut auto = overlay.label_size == 0;
+                    if ui.checkbox(&mut auto, "Automático").changed() {
+                        overlay.label_size = if auto { 0 } else { DEFAULT_LABEL_SIZE };
+                    }
+                    if !auto {
+                        let range = MIN_LABEL_SIZE..=MAX_LABEL_SIZE;
+                        ui.add(egui::DragValue::new(&mut overlay.label_size).range(range).suffix(" px"));
+                    }
+                    ui.add_space(8.0);
+                }
+                ui.label("Cor");
+                ui.color_edit_button_srgb(&mut overlay.label_color);
+            });
+            ui.end_row();
         });
-        ui.end_row();
+        return;
+    }
+    let block = |ui: &mut egui::Ui, title: &str, about: &str, lit_value: bool, rows: &mut dyn FnMut(&mut egui::Ui)| {
+        egui::Frame::new().fill(FIELD).corner_radius(8).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
+            block_fields(ui);
+            // Desconta a margem do bloco, para os dois caberem lado a lado.
+            ui.set_width(ui.available_width() - 26.0);
+            ui.label(title_text(title, 14.0));
+            hint(ui, about);
+            letters_sample(ui, mode, lit_value, value_color, label_color, 1.0);
+            ui.add_space(2.0);
+            egui::Grid::new((id, title.len(), lit_value)).num_columns(2).spacing([12.0, 8.0]).show(ui, rows);
+        });
+    };
+    let (side_title, side_about) = match mode {
+        Mode::Text => ("Texto do sensor", "O nome ao lado do valor."),
+        Mode::Icons => ("Ícone do sensor", "O desenho da peça ao lado do valor."),
+        Mode::Both => ("Ícone e texto do sensor", "O desenho da peça e a medida."),
+    };
+    ui.columns(2, |columns| {
+        block(&mut columns[0], "Valor", "O número lido do sensor.", true, &mut |ui| {
+            if let Some(fonts) = fonts {
+                ui.label("Fonte");
+                font_choice(ui, "font", &mut overlay.font, fonts, "Outfit (a do app)", 140.0);
+                ui.end_row();
+            }
+            ui.label("Tamanho");
+            ui.add(egui::DragValue::new(&mut overlay.font_size).range(12..=64).suffix(" px"));
+            ui.end_row();
 
-        ui.label("Cor");
-        ui.color_edit_button_srgb(&mut overlay.color);
-        ui.color_edit_button_srgb(&mut overlay.label_color);
-        ui.end_row();
+            // A cor do valor e os alertas são de cada sensor.
+            ui.label("Cor");
+            ui.label(egui::RichText::new("De cada sensor, na lista").color(MUTED));
+            ui.end_row();
+        });
+        block(&mut columns[1], side_title, side_about, false, &mut |ui| {
+            if mode != Mode::Icons {
+                if let Some(fonts) = fonts {
+                    ui.label("Fonte");
+                    font_choice(ui, "label_font", &mut overlay.label_font, fonts, "A mesma do valor", 140.0);
+                    ui.end_row();
+                }
+                ui.label("Tamanho");
+                ui.horizontal(|ui| {
+                    // Zero no arquivo quer dizer proporcional ao valor.
+                    let mut auto = overlay.label_size == 0;
+                    if ui.checkbox(&mut auto, "Automático").changed() {
+                        overlay.label_size = if auto { 0 } else { DEFAULT_LABEL_SIZE };
+                    }
+                    if !auto {
+                        let range = MIN_LABEL_SIZE..=MAX_LABEL_SIZE;
+                        ui.add(egui::DragValue::new(&mut overlay.label_size).range(range).suffix(" px"));
+                    }
+                });
+                ui.end_row();
+            }
+            ui.label("Cor");
+            ui.color_edit_button_srgb(&mut overlay.label_color);
+            ui.end_row();
+        });
     });
+    hint(
+        ui,
+        match mode {
+            Mode::Text => "A cor do texto é a mesma para todos os sensores.",
+            Mode::Icons => "A cor do ícone é a mesma para todos os sensores; o tamanho dele acompanha o do valor.",
+            Mode::Both => "A cor vale para o ícone e para o texto, em todos os sensores.",
+        },
+    );
+}
+
+/// O exemplo de um bloco de letras: um sensor de mentira no estilo em uso,
+/// com a parte de que o bloco trata na cor escolhida e o resto apagado.
+fn letters_sample(
+    ui: &mut egui::Ui,
+    mode: Mode,
+    lit_value: bool,
+    value_color: [u8; 3],
+    label_color: [u8; 3],
+    scale: f32,
+) {
+    let dim = egui::Color32::from_gray(84);
+    let rgb = |color: [u8; 3]| egui::Color32::from_rgb(color[0], color[1], color[2]);
+    let (value, side) = if lit_value { (rgb(value_color), dim) } else { (dim, rgb(label_color)) };
+    let font = egui::FontId::new(19.0 * scale, egui::FontFamily::Name("titulo".into()));
+    // Só o espaço do que vai ser escrito: sem ícone ou sem texto, fica menor.
+    let width = 96.0 + if mode != Mode::Text { 28.0 } else { 0.0 } + if mode != Mode::Icons { 64.0 } else { 0.0 };
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width * scale, 38.0 * scale), egui::Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, 19.0 * scale, egui::Color32::BLACK);
+    let middle = rect.center().y;
+    let mut x = rect.left() + 16.0 * scale;
+    if mode != Mode::Text {
+        // Um chip desenhado com traços: corpo, miolo e os pinos dos quatro lados.
+        let size = 20.0 * scale;
+        let chip = egui::Rect::from_center_size(egui::pos2(x + size / 2.0, middle), egui::vec2(size, size));
+        let stroke = egui::Stroke::new(1.8 * scale, side);
+        let pin = 3.0 * scale;
+        painter.rect_stroke(chip.shrink(pin), 2.0, stroke, egui::StrokeKind::Middle);
+        painter.rect_filled(chip.shrink(7.5 * scale), 0.0, side);
+        for step in [-4.0 * scale, 0.0, 4.0 * scale] {
+            let (cx, cy) = (chip.center().x + step, chip.center().y + step);
+            painter.line_segment([egui::pos2(cx, chip.top()), egui::pos2(cx, chip.top() + pin)], stroke);
+            painter.line_segment([egui::pos2(cx, chip.bottom() - pin), egui::pos2(cx, chip.bottom())], stroke);
+            painter.line_segment([egui::pos2(chip.left(), cy), egui::pos2(chip.left() + pin, cy)], stroke);
+            painter.line_segment([egui::pos2(chip.right() - pin, cy), egui::pos2(chip.right(), cy)], stroke);
+        }
+        x += 28.0 * scale;
+    }
+    if mode != Mode::Icons {
+        let word = if mode == Mode::Both { "TEMP" } else { "CPU" };
+        let drawn = painter.text(egui::pos2(x, middle), egui::Align2::LEFT_CENTER, word, font.clone(), side);
+        x = drawn.right() + 8.0 * scale;
+    }
+    painter.text(egui::pos2(x, middle), egui::Align2::LEFT_CENTER, "52°C", font, value);
 }
 
 /// Os sinais dos botões pequenos, desenhados à mão: as fontes da janela não
@@ -851,6 +973,11 @@ enum Glyph {
     Down,
     Remove,
     Save,
+}
+
+/// Se o app disse que abre junto com o Windows.
+fn read_autostart(path: &Path) -> bool {
+    std::fs::read_to_string(path).is_ok_and(|text| text.trim() == "1")
 }
 
 /// O fundo que o app anotou como gravado na memória do display.
@@ -916,8 +1043,8 @@ fn icon_button(ui: &mut egui::Ui, glyph: Glyph, enabled: bool, hover: &str) -> b
 }
 
 /// A linha de cor de um sensor escolhido: a cor normal e, com o alerta
-/// ligado, o valor e a cor de atenção e de crítico. Enquanto está igual ao
-/// geral nada é guardado; qualquer mudança vira aparência própria do sensor.
+/// ligado, o valor e a cor de atenção e de crítico. Enquanto está igual
+/// aos valores de partida do tipo dele, nada fica guardado.
 fn alert_line(ui: &mut egui::Ui, id: &str, kind: Option<Kind>, overlay: &mut OverlayConfig, general: &General) {
     let has_general = match kind {
         Some(Kind::Percent) => general.percent.is_some(),
@@ -936,24 +1063,26 @@ fn alert_line(ui: &mut egui::Ui, id: &str, kind: Option<Kind>, overlay: &mut Ove
         _ => "",
     };
     let muted = |text: &str| egui::RichText::new(text).color(MUTED);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        ui.label(muted("Cor"));
-        ui.color_edit_button_srgb(&mut color);
-        ui.add_space(8.0);
-        ui.checkbox(&mut ranges.enabled, "Alerta");
-        if ranges.enabled {
-            // Na ventoinha o problema é o valor baixo.
-            let word = if ranges.inverted { "até" } else { "de" };
-            ui.label(muted(&format!("atenção {word}")));
-            ui.add(egui::DragValue::new(&mut ranges.warn).speed(1.0).suffix(unit));
-            ui.color_edit_button_srgb(&mut ranges.warn_color);
-            ui.add_space(4.0);
-            ui.label(muted(&format!("crítico {word}")));
-            ui.add(egui::DragValue::new(&mut ranges.critical).speed(1.0).suffix(unit));
-            ui.color_edit_button_srgb(&mut ranges.critical_color);
-        }
-    });
+    {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.label(muted("Cor"));
+            ui.color_edit_button_srgb(&mut color);
+            ui.add_space(8.0);
+            ui.checkbox(&mut ranges.enabled, "Alerta");
+            if ranges.enabled {
+                // Na ventoinha o problema é o valor baixo.
+                let word = if ranges.inverted { "até" } else { "de" };
+                ui.label(muted(&format!("atenção {word}")));
+                ui.add(egui::DragValue::new(&mut ranges.warn).speed(1.0).suffix(unit));
+                ui.color_edit_button_srgb(&mut ranges.warn_color);
+                ui.add_space(4.0);
+                ui.label(muted(&format!("crítico {word}")));
+                ui.add(egui::DragValue::new(&mut ranges.critical).speed(1.0).suffix(unit));
+                ui.color_edit_button_srgb(&mut ranges.critical_color);
+            }
+        });
+    }
     let mut style = before.clone();
     style.color = (color != general.color).then_some(color);
     style.ranges = (ranges != inherited).then_some(ranges);
@@ -966,24 +1095,44 @@ fn alert_line(ui: &mut egui::Ui, id: &str, kind: Option<Kind>, overlay: &mut Ove
     }
 }
 
-/// Brilho, rotação, quadros por segundo e o que fazer ao fechar.
+impl Settings {
+    /// O que vale para o aparelho inteiro, sempre à mão embaixo da prévia:
+    /// brilho, rotação, mostrar os sensores e abrir com o Windows.
+    fn device_controls(&mut self, ui: &mut egui::Ui) {
+        let display = &mut self.config.display;
+        egui::Grid::new("device").num_columns(2).spacing([12.0, 10.0]).show(ui, |ui| {
+            ui.label("Brilho");
+            // O arquivo guarda de 0 a 7; para quem usa, vai de 1 a 8.
+            let mut level = display.brightness + 1;
+            ui.add(egui::Slider::new(&mut level, 1..=8));
+            display.brightness = level - 1;
+            ui.end_row();
+
+            ui.label("Rotação").on_hover_text("A prévia mostra a imagem em pé, sem a rotação.");
+            ui.horizontal(|ui| {
+                for degrees in [0u16, 90, 180, 270] {
+                    ui.selectable_value(&mut display.rotation, degrees, format!("{degrees}°"));
+                }
+            });
+            ui.end_row();
+        });
+        ui.add_space(2.0);
+        ui.checkbox(&mut self.config.overlay.enabled, "Mostrar os sensores");
+        // Quem liga e desliga é o app da bandeja; a janela só pede.
+        let mut autostart = self.autostart;
+        if ui.add_enabled(self.live.is_some(), egui::Checkbox::new(&mut autostart, "Iniciar com o Windows")).changed() {
+            let asked = if autostart { "1" } else { "0" };
+            if std::fs::write(&self.autostart_path, asked).is_ok() {
+                self.autostart = autostart;
+            }
+        }
+    }
+}
+
+/// Quadros por segundo e o que fazer ao fechar; brilho e rotação ficam
+/// embaixo da prévia.
 fn display_fields(ui: &mut egui::Ui, display: &mut chione_config::DisplayConfig) {
     fields(ui, "display", |ui| {
-        ui.label("Brilho");
-        // O arquivo guarda de 0 a 7; para quem usa, vai de 1 a 8.
-        let mut level = display.brightness + 1;
-        ui.add(egui::Slider::new(&mut level, 1..=8));
-        display.brightness = level - 1;
-        ui.end_row();
-
-        ui.label("Rotação");
-        ui.horizontal(|ui| {
-            for degrees in [0u16, 90, 180, 270] {
-                ui.selectable_value(&mut display.rotation, degrees, format!("{degrees}°"));
-            }
-        });
-        ui.end_row();
-
         ui.label("Quadros por segundo");
         egui::ComboBox::from_id_salt("fps").width(280.0).selected_text(fps_label(display.max_fps)).show_ui(ui, |ui| {
             for fps in FPS_LIMITS {
@@ -1030,10 +1179,17 @@ fn chosen_sensors(
     // Mover ou tirar muda a lista, então a ação é aplicada depois do laço.
     let mut action = None;
     let count = overlay.sensors.len();
+    if count > 1 && ui.small_button("Usar a cor do 1º em todos").on_hover_text("Copia só a cor do valor; os alertas de cada sensor ficam como estão").clicked() {
+        let first = overlay.styles.get(&overlay.sensors[0]).and_then(|style| style.color).unwrap_or(general.color);
+        for id in overlay.sensors.clone() {
+            edit_style(overlay, &id, |style| style.color = (first != general.color).then_some(first));
+        }
+    }
     for (index, id) in overlay.sensors.clone().iter().enumerate() {
         let row = rows.iter().find(|row| row.id == *id);
         let hidden = index >= capacity;
         egui::Frame::new().fill(FIELD).corner_radius(8).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
+            block_fields(ui);
             ui.set_width(ui.available_width());
             // Os botões são postos primeiro, à direita; o nome fica com o
             // espaço que sobrar e é cortado se não couber.
@@ -1128,7 +1284,7 @@ fn chosen_sensors(
             };
             let mut style = before.clone();
             egui::CollapsingHeader::new(title).id_salt(("style", id)).show(ui, |ui| {
-                style_editor(ui, id, &mut style, &general, fonts, row.map(|row| row.kind));
+                style_editor(ui, id, &mut style, &general, fonts);
             });
             if style != before {
                 // Aparência igual à geral não precisa ficar guardada.
@@ -1569,7 +1725,6 @@ fn style_editor(
     style: &mut SensorStyle,
     general: &General,
     fonts: &[SystemFont],
-    kind: Option<Kind>,
 ) {
     const BUILT_IN: &str = "Outfit (a que vem com o app)";
     egui::Grid::new(("style-grid", id)).num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
@@ -1582,12 +1737,6 @@ fn style_editor(
         ui.label("Tamanho do valor");
         own(ui, &mut style.font_size, &general.font_size, |ui, size| {
             ui.add(egui::Slider::new(size, 12..=64));
-        });
-        ui.end_row();
-
-        ui.label("Cor do valor");
-        own(ui, &mut style.color, &general.color, |ui, color| {
-            ui.color_edit_button_srgb(color);
         });
         ui.end_row();
 
@@ -1616,38 +1765,14 @@ fn style_editor(
         });
         ui.end_row();
 
-        ui.label("Faixas de cor");
-        own(ui, &mut style.ranges, &starting_ranges(kind, general), |ui, ranges| {
-            ui.checkbox(&mut ranges.enabled, "Trocar a cor conforme o valor");
-        });
-        ui.end_row();
-
+        // A cor e os limites ficam na linha "Cores e alerta"; aqui, só o
+        // sentido do alerta, quando o sensor tem alerta próprio.
         if let Some(ranges) = style.ranges.as_mut().filter(|ranges| ranges.enabled) {
-            ui.label("Sentido");
+            ui.label("Sentido do alerta");
             ui.checkbox(&mut ranges.inverted, "O problema é o valor baixo (ventoinha, bomba)");
-            ui.end_row();
-
-            let (warn, critical) = if ranges.inverted {
-                ("Atenção: igual ou abaixo de", "Crítico: igual ou abaixo de")
-            } else {
-                ("Atenção: a partir de", "Crítico: a partir de")
-            };
-            ui.label(warn);
-            ui.horizontal(|ui| {
-                ui.add(egui::DragValue::new(&mut ranges.warn).speed(1.0));
-                ui.color_edit_button_srgb(&mut ranges.warn_color);
-            });
-            ui.end_row();
-
-            ui.label(critical);
-            ui.horizontal(|ui| {
-                ui.add(egui::DragValue::new(&mut ranges.critical).speed(1.0));
-                ui.color_edit_button_srgb(&mut ranges.critical_color);
-            });
             ui.end_row();
         }
     });
-    ui.weak("Fora das faixas vale a cor do valor. Os limites estão na unidade do sensor (%, °C, RPM, W).");
 }
 
 /// As faixas com que um sensor começa ao ganhar as próprias: as cores e os
@@ -1792,8 +1917,9 @@ impl eframe::App for Settings {
         ui.ctx().request_repaint_after(wait.min(sync));
 
         let side = SCREEN as f32 * PREVIEW_SCALE;
-        egui::Panel::left("preview").exact_size(side + 32.0).resizable(false).show(ui, |ui| {
-            ui.add_space(12.0);
+        let padded = egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin::symmetric(20, 14));
+        egui::Panel::left("preview").frame(padded).exact_size(side + 40.0).resizable(false).show(ui, |ui| {
+            ui.add_space(4.0);
             ui.vertical_centered(|ui| {
                 ui.label(title_text("Prévia do display", 15.0));
                 ui.add_space(8.0);
@@ -1826,8 +1952,12 @@ impl eframe::App for Settings {
                     ui.colored_label(egui::Color32::from_rgb(255, 120, 100), error);
                 }
             });
+            ui.add_space(2.0);
+            ui.separator();
+            self.device_controls(ui);
         });
-        egui::CentralPanel::default().show(ui, |ui| {
+        let roomy = egui::Frame::new().fill(BACKGROUND).inner_margin(egui::Margin::symmetric(20, 14));
+        egui::CentralPanel::default().frame(roomy).show(ui, |ui| {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().button_padding = egui::vec2(14.0, 7.0);
@@ -1835,7 +1965,7 @@ impl eframe::App for Settings {
                     ui.selectable_value(&mut self.tab, tab, title_text(title, 14.0));
                 }
             });
-            ui.add_space(6.0);
+            ui.add_space(12.0);
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 // Deixa livre a faixa da barra de rolagem.
                 ui.set_max_width(ui.available_width() - 12.0);

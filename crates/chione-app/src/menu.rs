@@ -44,15 +44,6 @@ const BACKDROPS: [(Backdrop, &str); 3] = [
 ];
 const FONT_SIZES: [(u32, &str); 4] =
     [(24, "Pequena"), (30, "Média"), (36, "Grande"), (44, "Muito grande")];
-const TEXT_COLORS: [(&str, [u8; 3]); 7] = [
-    ("Branco", [255, 255, 255]),
-    ("Ciano", [70, 220, 255]),
-    ("Verde", [90, 230, 120]),
-    ("Amarelo", [255, 220, 70]),
-    ("Laranja", [255, 150, 50]),
-    ("Rosa", [255, 110, 190]),
-    ("Roxo", [185, 140, 255]),
-];
 /// O que o display mostra depois que o app fecha; o nome é o da configuração.
 const ON_EXIT: [(&str, &str); 3] = [
     ("stored", "Mostrar o que está gravado no display"),
@@ -95,8 +86,6 @@ pub enum Action {
     Layout(Layout),
     Backdrop(Backdrop),
     FontSize(u32),
-    TextColor([u8; 3]),
-    ToggleColorByValue,
     Quit,
 }
 
@@ -122,8 +111,6 @@ pub struct AppMenu {
     layouts: Vec<(Layout, CheckMenuItem)>,
     backdrops: Vec<(Backdrop, CheckMenuItem)>,
     font_sizes: Vec<(u32, CheckMenuItem)>,
-    text_colors: Vec<([u8; 3], CheckMenuItem)>,
-    color_by_value: CheckMenuItem,
     brightness: Vec<(u8, CheckMenuItem)>,
     rotation: Vec<(Rotation, CheckMenuItem)>,
     fps: Vec<(u32, CheckMenuItem)>,
@@ -285,20 +272,6 @@ impl AppMenu {
             FONT_SIZES.map(|(value, name)| (value, name.to_string())),
         )?;
         sensor_menu.append(&size_menu)?;
-        let (color_menu, text_colors) = check_submenu(
-            "Cor do valor",
-            "color",
-            TEXT_COLORS.map(|(name, value)| (value, name.to_string())),
-        )?;
-        sensor_menu.append(&color_menu)?;
-        let color_by_value = CheckMenuItem::with_id(
-            "colorbyvalue",
-            "Amarelo e vermelho quando o valor está alto",
-            true,
-            false,
-            None,
-        );
-        sensor_menu.append(&color_by_value)?;
         menu.append(&sensor_menu)?;
         menu.append(&PredefinedMenuItem::separator())?;
 
@@ -354,8 +327,6 @@ impl AppMenu {
             layouts,
             backdrops,
             font_sizes,
-            text_colors,
-            color_by_value,
             brightness,
             rotation,
             fps,
@@ -371,7 +342,6 @@ impl AppMenu {
             "bgrefresh" => return Some(Action::RefreshBackgrounds),
             "quit" => return Some(Action::Quit),
             "overlay" => return Some(Action::ToggleOverlay),
-            "colorbyvalue" => return Some(Action::ToggleColorByValue),
             "scan" => return Some(Action::ScanAdvanced),
             "scanextras" => return Some(Action::ToggleScanExtras),
             "elevate" => return Some(Action::RelaunchElevated),
@@ -398,7 +368,6 @@ impl AppMenu {
             "layout" => nth(&self.layouts, value).map(Action::Layout),
             "backdrop" => nth(&self.backdrops, value).map(Action::Backdrop),
             "size" => nth(&self.font_sizes, value).map(Action::FontSize),
-            "color" => nth(&self.text_colors, value).map(Action::TextColor),
             "bri" => nth(&self.brightness, value).map(Action::Brightness),
             "rot" => nth(&self.rotation, value).map(Action::Rotation),
             "fps" => nth(&self.fps, value).map(Action::MaxFps),
@@ -509,8 +478,6 @@ impl AppMenu {
         mark(&self.layouts, &Layout::from_name(&overlay.layout).unwrap_or_default());
         mark(&self.backdrops, &Backdrop::from_name(&overlay.backdrop).unwrap_or_default());
         mark(&self.font_sizes, &overlay.font_size);
-        mark(&self.text_colors, &overlay.color);
-        self.color_by_value.set_checked(overlay.color_by_value);
         self.scan_extras.set_checked(overlay.scan_extras);
         mark(&self.fps, &display.max_fps);
         for (value, item) in &self.on_exit {

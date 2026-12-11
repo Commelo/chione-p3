@@ -77,6 +77,9 @@ struct App {
     /// gravação está em andamento.
     stored_path: PathBuf,
     storing: Option<PathBuf>,
+    /// O pedido da janela para abrir com o Windows e o estado que o app informa.
+    autostart_path: PathBuf,
+    autostart_state_path: PathBuf,
     /// Se o arquivo de leituras está sendo escrito.
     sharing: bool,
     /// Garante que só este app fala com o display. Fica vazio por um
@@ -155,6 +158,8 @@ fn run() -> Result<()> {
         store_result_path: data_dir.join(chione_config::STORE_RESULT_FILE),
         stored_path: data_dir.join(chione_config::STORED_FILE),
         storing: None,
+        autostart_path: data_dir.join(chione_config::AUTOSTART_FILE),
+        autostart_state_path: data_dir.join(chione_config::AUTOSTART_STATE_FILE),
         sharing: false,
         instance: Some(instance),
     };
@@ -162,6 +167,9 @@ fn run() -> Result<()> {
     app.device.send(Command::MaxFps(app.config.display.max_fps));
     app.device.send(Command::OnExit(exit_picture(&app.config.display.on_exit)));
     app.save_config();
+    // Um pedido antigo da janela não vale; o estado de agora, sim.
+    let _ = std::fs::remove_file(&app.autostart_path);
+    app.share_autostart();
     app.message_loop();
 
     log::write("encerrando");
@@ -218,6 +226,7 @@ impl App {
                     self.reload_config();
                     self.answer_scan_request();
                     self.answer_store_request();
+                    self.answer_autostart_request();
                     self.sample_sensors();
                     self.report_sensors();
                     self.send_overlay();
@@ -310,6 +319,22 @@ impl App {
         false
     }
 
+    /// Atende o pedido da janela de configuração para abrir, ou não, junto
+    /// com o Windows.
+    fn answer_autostart_request(&mut self) {
+        let Ok(asked) = std::fs::read_to_string(&self.autostart_path) else { return };
+        let _ = std::fs::remove_file(&self.autostart_path);
+        if (asked.trim() == "1") != autostart::is_enabled() {
+            self.toggle_autostart();
+        }
+    }
+
+    /// Deixa para a janela de configuração ler se o app abre com o Windows.
+    fn share_autostart(&self) {
+        let state = if autostart::is_enabled() { "1" } else { "0" };
+        let _ = std::fs::write(&self.autostart_state_path, state);
+    }
+
     /// Liga ou desliga a abertura junto com o Windows.
     fn toggle_autostart(&self) {
         let result = if autostart::is_enabled() {
@@ -329,6 +354,7 @@ impl App {
             }
         }
         self.menu.show_autostart(autostart::is_enabled());
+        self.share_autostart();
     }
 
     /// As leituras dos sensores que aparecem na tela.
@@ -419,10 +445,6 @@ impl App {
             Action::Layout(layout) => self.config.overlay.layout = layout.name().to_string(),
             Action::Backdrop(backdrop) => self.config.overlay.backdrop = backdrop.name().to_string(),
             Action::FontSize(size) => self.config.overlay.font_size = size,
-            Action::TextColor(color) => self.config.overlay.color = color,
-            Action::ToggleColorByValue => {
-                self.config.overlay.color_by_value = !self.config.overlay.color_by_value;
-            }
             Action::ToggleOverlay => {
                 self.config.overlay.enabled = !self.config.overlay.enabled;
             }
