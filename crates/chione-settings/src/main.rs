@@ -120,7 +120,7 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native(
-        "Chione P3 (não oficial) - Configurações",
+        "Chione P3 Display by Commelo (não oficial) - Configurações",
         options,
         Box::new(move |creation| {
             // A janela é sempre escura; sem isto, com o Windows em modo claro
@@ -1605,9 +1605,9 @@ fn light_colors(ui: &mut egui::Ui, lighting: &mut chione_config::LightingConfig)
 
 /// A aba "Sobre": o que é o app, quem fez e o que ele usa de terceiros.
 fn about_tab(ui: &mut egui::Ui) {
-    card(ui, "Chione P3 (não oficial)", |ui| {
+    card(ui, "Chione P3 Display by Commelo", |ui| {
         ui.label(format!("Versão {}", env!("CARGO_PKG_VERSION")));
-        ui.label("App leve para o display LCD do water cooler GAMDIAS Chione P3.");
+        ui.label("App leve e não oficial para o display LCD do water cooler GAMDIAS Chione P3.");
         hint(ui, "Projeto independente. Não é feito nem apoiado pela GAMDIAS; as marcas são dos seus donos.");
     });
     card(ui, "Feito por", |ui| {

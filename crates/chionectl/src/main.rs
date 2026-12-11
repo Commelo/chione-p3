@@ -7,7 +7,7 @@ use chione_proto as proto;
 use chione_proto::Rotation;
 
 const HELP: &str = "\
-chionectl: diagnóstico do display LCD do Chione P3 (não oficial)
+chionectl: diagnóstico do Chione P3 Display by Commelo (não oficial)
 
 Uso: chionectl <comando> [argumentos]
 

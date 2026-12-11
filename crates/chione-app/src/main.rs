@@ -32,7 +32,7 @@ use menu::{Action, AppMenu};
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-const APP_NAME: &str = "Chione P3 (não oficial)";
+const APP_NAME: &str = "Chione P3 Display by Commelo (não oficial)";
 /// De quanto em quanto tempo o app confere os avisos da thread do display.
 const POLL_MS: u32 = 250;
 /// De quanto em quanto tempo os sensores são lidos.

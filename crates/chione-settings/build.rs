@@ -11,7 +11,7 @@ fn main() {
         .set_icon("../../assets/icone.ico")
         .set("CompanyName", "COMMELO LLC")
         .set("FileDescription", "Chione P3 Display: configurações")
-        .set("ProductName", "Chione P3 Display (não oficial)")
+        .set("ProductName", "Chione P3 Display by Commelo (não oficial)")
         .set("LegalCopyright", "Copyright (c) 2026 Rodrigo Pereyra Fossey");
     resource.compile().expect("não foi possível gravar o ícone e as propriedades do executável");
 }

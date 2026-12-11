@@ -1,6 +1,6 @@
-# Chione P3 (não oficial)
+# Chione P3 Display by Commelo (não oficial)
 
-App leve para o display LCD do water cooler GAMDIAS Chione P3 (P3-240U e P3-360U). Fica na bandeja do Windows, mostra uma imagem ou um GIF no display e desenha leituras de sensores por cima.
+App leve e não oficial para o display LCD do water cooler GAMDIAS Chione P3 (P3-240U e P3-360U). Fica na bandeja do Windows, mostra uma imagem ou um GIF no display e desenha leituras de sensores por cima.
 
 Este projeto não é da GAMDIAS nem tem ligação com ela. É uma alternativa ao CHIONE CAST, feita por um usuário do cooler.
 
