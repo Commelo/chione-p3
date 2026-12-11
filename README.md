@@ -9,7 +9,7 @@ Este projeto não é da GAMDIAS nem tem ligação com ela. É uma alternativa ao
 ## O que faz
 
 - Mostra no display uma imagem (PNG, JPEG, WebP), um GIF animado, um vídeo ou uma cor sólida.
-- Desenha até quatro sensores por cima da imagem, em quatro layouts: compacto, lista, grade e grande.
+- Desenha até seis sensores por cima da imagem, com o nome do sensor, um ícone da peça ou os dois, em onze layouts. Cada sensor pode ter texto, ícone, cores e alertas próprios.
 - Lê sem administrador: uso da CPU, memória em uso, uso, temperatura e memória da placa de vídeo.
 - Com o processo auxiliar (LibreHardwareMonitor), lê os demais sensores do PC: temperatura da CPU, placa-mãe, discos, ventoinhas, potência.
 - Cada sensor pode ter nome, fonte, tamanho, cores e faixas de cor próprios.
@@ -29,18 +29,25 @@ Só foi testado no Chione P3-240U. As séries Chione M4, P5, M5 e E4 usam outros
 
 ## Como usar
 
-O ícone fica na bandeja. Pelo menu dele dá para escolher o fundo, os sensores, o layout, o brilho e a rotação. O item "Configurações..." abre uma janela com prévia do display e todas as opções:
+O ícone fica na bandeja. O botão direito abre o menu, com o fundo, os sensores, o layout, o brilho e a rotação. Dois cliques no ícone, ou o item "Configurações..." do menu, abrem uma janela com prévia do display e todas as opções:
 
-- **Geral:** display, texto dos sensores, fontes, cores e faixas de cor gerais.
-- **Sensores:** quais aparecem e em que ordem, nome de cada um, aparência e faixas próprias, quais entram no menu da bandeja, busca de sensores.
-- **Fundos:** imagens e GIFs da pasta de fundos, importar arquivo, cor sólida.
-- **Iluminação:** deixar como está, seguir a placa-mãe ou efeito do cooler.
+- **Início:** o mais usado em uma página só: fundo, display, sensores na tela e atalho para a iluminação.
+- **Fundos:** imagens, GIFs e vídeos da pasta de fundos, importar arquivo, cor sólida, gravar na memória do display.
+- **Sensores:** quais aparecem e em que ordem, texto, ícone, cores e alertas de cada um, quais entram no menu da bandeja, busca de sensores.
+- **Texto:** estilo (só texto, só ícones ou ícones com texto), layout, fontes, tamanhos, cores e alertas gerais.
+- **Iluminação:** deixar como está, seguir a placa-mãe, cor ou efeito do cooler, luzes apagadas.
+
+### Primeira vez
+
+- O menu "Sensores" da bandeja começa só com os cinco sensores básicos. Os avançados (temperatura da CPU, discos, ventoinhas, potência) entram um a um: na aba "Sensores" da janela, marque "No menu" nos que quiser. Um PC comum tem centenas deles, por isso nenhum vem marcado.
+- Para pôr um sensor no display não é preciso marcá-lo no menu: basta "Adicionar" na aba "Sensores".
+- Nenhum fundo aparece como gravado na memória do display. O display não informa o que tem guardado; o selo na miniatura aparece depois da primeira gravação feita por este app, e não acompanha gravações feitas pelo programa da GAMDIAS.
 
 ### Vídeo como fundo
 
 O app aceita vídeo em MP4 com H.264, de até 1920x1080 e 60 quadros por segundo. Arquivo fora disso é recusado com um aviso. O som é ignorado. O display aceita cerca de 30 quadros por segundo; de um vídeo mais rápido, os quadros que não cabem são pulados, sem deixar o vídeo lento. Enquanto um vídeo toca, o app usa de 70 a 160 MB de memória; com imagem ou GIF, as bibliotecas de vídeo nem são carregadas.
 
-O layout "Grande" mostra só o primeiro sensor da lista; os outros mostram os quatro primeiros. Sensor escolhido que não cabe no layout fica guardado e não é lido.
+Os layouts "Grande" mostram só o primeiro sensor da lista; os outros mostram de três a seis, conforme o layout. Sensor escolhido que não cabe no layout fica guardado e não é lido.
 
 ### Onde ficam os arquivos
 
@@ -51,6 +58,7 @@ Tudo em `%APPDATA%\ChioneP3`:
 | `config.toml` | A configuração. Pode ser editada à mão com o app fechado. |
 | `fundos\` | As imagens, os GIFs e os vídeos que aparecem no menu e na janela. |
 | `lhm-sensors.json` | A lista de sensores avançados da última busca. |
+| `gravado-na-memoria` | O último fundo que o app gravou na memória do display. |
 | `chione.log` | O registro do que o app fez. |
 
 ### Sensores avançados
