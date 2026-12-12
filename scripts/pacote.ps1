@@ -3,7 +3,8 @@
 # Uso, na raiz do repositório:  powershell -ExecutionPolicy Bypass -File scripts\pacote.ps1
 #
 # O processo auxiliar de sensores vai com o runtime do .NET embutido, para
-# quem usa não precisar instalar o .NET. O driver PawnIO não vai junto.
+# quem usa não precisar instalar o .NET. O driver PawnIO não vai junto;
+# quem o leva é o instalador (scripts\instalador.ps1).
 
 $ErrorActionPreference = "Stop"
 $raiz = Split-Path -Parent $PSScriptRoot
@@ -33,6 +34,10 @@ Copy-Item LICENSE, README.md $pasta
 New-Item -ItemType Directory -Force (Join-Path $pasta "licencas") | Out-Null
 Copy-Item assets\fonts\OFL.txt (Join-Path $pasta "licencas\Outfit-OFL.txt")
 
+# Os fundos vão ao lado do app; ele os copia para a pasta de dados na primeira vez.
+Copy-Item -Recurse assets\fundos (Join-Path $pasta "fundos")
+Copy-Item instalador\FUNDOS.md (Join-Path $pasta "licencas\FUNDOS.md")
+
 # As bibliotecas Rust que entram nos executáveis, com a licença de cada uma.
 Write-Host "Listando as licenças das bibliotecas..."
 $linhas = foreach ($pacote in "chione-app", "chione-settings", "chionectl") {
@@ -43,6 +48,8 @@ $bibliotecas = $linhas | Where-Object { $_ -and $_ -notmatch '^chione' } |
 $texto = @("# Bibliotecas de terceiros", "",
     "O processo auxiliar de sensores usa a LibreHardwareMonitorLib (MPL 2.0): https://github.com/LibreHardwareMonitor/LibreHardwareMonitor",
     "e leva o runtime do .NET (MIT): https://github.com/dotnet/runtime", "",
+    "O instalador oferece instalar o driver PawnIO (GPL 2.0 ou posterior, com exceção para programas que só falam com o driver),",
+    "com o instalador oficial, sem modificação. Código-fonte: https://github.com/namazso/PawnIO", "",
     "Bibliotecas Rust nos executáveis (nome e versão | licença | código-fonte):", "")
 $texto += $bibliotecas
 $texto | Set-Content -Encoding utf8 (Join-Path $pasta "licencas\TERCEIROS.md")

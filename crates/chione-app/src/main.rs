@@ -132,6 +132,11 @@ fn run() -> Result<()> {
     if let Some(warning) = warning {
         log::write(&warning);
     }
+    if first_run {
+        if let Some(installed) = std::env::current_exe()?.parent() {
+            first_setup(installed, &data_dir);
+        }
+    }
     // Na primeira vez, o app já abre com o fundo que o instalador trouxe.
     let first = data_dir.join(chione_config::backgrounds::DIR).join(chione_config::backgrounds::FIRST);
     if first_run && first.is_file() {
@@ -210,7 +215,11 @@ fn run() -> Result<()> {
     app.device.send(Command::MaxFps(app.config.display.max_fps));
     app.device.send(Command::OnExit(exit_picture(&app.config.display.on_exit)));
     app.save_config();
-    // Um pedido antigo da janela não vale; o estado de agora, sim.
+    // Um pedido antigo da janela não vale; o da instalação, na primeira
+    // vez, sim.
+    if first_run {
+        app.answer_autostart_request();
+    }
     let _ = std::fs::remove_file(&app.autostart_path);
     app.share_autostart();
     app.answer_window_request();
@@ -713,6 +722,31 @@ impl App {
     }
 }
 
+/// Na primeira vez de cada usuário, traz para a pasta de dados o que o
+/// instalador deixou ao lado do executável: os fundos e as escolhas feitas
+/// na instalação. `installed` é a pasta do executável.
+fn first_setup(installed: &std::path::Path, data_dir: &std::path::Path) {
+    let backgrounds_dir = data_dir.join(chione_config::backgrounds::DIR);
+    if let Ok(entries) = std::fs::read_dir(installed.join(chione_config::backgrounds::DIR)) {
+        let _ = std::fs::create_dir_all(&backgrounds_dir);
+        let mut copied = 0;
+        for entry in entries.flatten() {
+            let target = backgrounds_dir.join(entry.file_name());
+            if entry.path().is_file() && !target.exists() && std::fs::copy(entry.path(), &target).is_ok() {
+                copied += 1;
+            }
+        }
+        log::write(&format!("primeira vez: {copied} fundos copiados da instalação"));
+    }
+    let stored = backgrounds_dir.join(chione_config::backgrounds::FIRST_STORED);
+    if installed.join(chione_config::INSTALLED_STORE_FILE).exists() && stored.is_file() {
+        let _ = std::fs::write(data_dir.join(chione_config::STORE_ON_CONNECT_FILE), stored.to_string_lossy().as_bytes());
+    }
+    if installed.join(chione_config::INSTALLED_AUTOSTART_FILE).exists() {
+        let _ = std::fs::write(data_dir.join(chione_config::AUTOSTART_FILE), "1");
+    }
+}
+
 /// Traduz a iluminação da configuração para o comando do cooler. `None`
 /// quando o app não deve mexer nela.
 fn lighting(config: &LightingConfig) -> Option<Lighting> {
@@ -764,6 +798,37 @@ fn app_icon() -> Result<Icon> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_setup_brings_backgrounds_and_choices() {
+        let base = std::env::temp_dir().join(format!("chione-primeira-vez-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (installed, data) = (base.join("app"), base.join("dados"));
+        let backgrounds = installed.join(chione_config::backgrounds::DIR);
+        std::fs::create_dir_all(&backgrounds).unwrap();
+        std::fs::create_dir_all(data.join(chione_config::backgrounds::DIR)).unwrap();
+        std::fs::write(backgrounds.join(chione_config::backgrounds::FIRST), "arco").unwrap();
+        std::fs::write(backgrounds.join(chione_config::backgrounds::FIRST_STORED), "nome").unwrap();
+        // O que a pessoa já tinha na pasta de fundos não é sobrescrito.
+        let kept = data.join(chione_config::backgrounds::DIR).join(chione_config::backgrounds::FIRST);
+        std::fs::write(&kept, "meu").unwrap();
+
+        first_setup(&installed, &data);
+        let stored = data.join(chione_config::backgrounds::DIR).join(chione_config::backgrounds::FIRST_STORED);
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), "meu");
+        assert_eq!(std::fs::read_to_string(&stored).unwrap(), "nome");
+        // Sem as marcas do instalador, nada é pedido.
+        assert!(!data.join(chione_config::STORE_ON_CONNECT_FILE).exists());
+        assert!(!data.join(chione_config::AUTOSTART_FILE).exists());
+
+        std::fs::write(installed.join(chione_config::INSTALLED_STORE_FILE), "").unwrap();
+        std::fs::write(installed.join(chione_config::INSTALLED_AUTOSTART_FILE), "").unwrap();
+        first_setup(&installed, &data);
+        let asked = std::fs::read_to_string(data.join(chione_config::STORE_ON_CONNECT_FILE)).unwrap();
+        assert_eq!(PathBuf::from(asked), stored);
+        assert_eq!(std::fs::read_to_string(data.join(chione_config::AUTOSTART_FILE)).unwrap(), "1");
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn lighting_follows_the_chosen_mode() {

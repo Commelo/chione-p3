@@ -9,3 +9,6 @@ config.toml
 
 # Assets extraídos do app oficial e arquivos pessoais nunca entram no repositório.
 /assets/originais/
+
+# Instaladores de terceiros são baixados na hora de montar o instalador.
+/instalador/terceiros/

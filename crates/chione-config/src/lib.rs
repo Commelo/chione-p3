@@ -409,6 +409,16 @@ pub const AUTOSTART_STATE_FILE: &str = "iniciar-com-windows-estado";
 /// gravar na memória do display na primeira vez que o display conectar.
 pub const STORE_ON_CONNECT_FILE: &str = "gravar-ao-conectar";
 
+/// Arquivo vazio que o instalador deixa ao lado do executável quando a
+/// pessoa aceita gravar o fundo da Commelo na memória do display. Na primeira
+/// vez, o app o transforma em um pedido [`STORE_ON_CONNECT_FILE`].
+pub const INSTALLED_STORE_FILE: &str = "gravar-fundo-inicial";
+
+/// Arquivo vazio que o instalador deixa ao lado do executável quando a
+/// pessoa aceita abrir o app junto com o Windows. Na primeira vez, o app o
+/// transforma em um pedido [`AUTOSTART_FILE`].
+pub const INSTALLED_AUTOSTART_FILE: &str = "iniciar-com-windows-inicial";
+
 /// Arquivo com que uma segunda cópia do app, aberta pelo atalho, pede à que
 /// já está rodando que mostre a janela de configuração.
 pub const OPEN_FILE: &str = "abrir-janela";

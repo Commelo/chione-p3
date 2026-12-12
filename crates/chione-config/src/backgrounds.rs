@@ -1,8 +1,8 @@
 //! A pasta de fundos: imagens, GIFs e vídeos que o usuário pode escolher.
 //!
-//! O app não traz fundos embutidos. O usuário põe os arquivos em
-//! `%APPDATA%\ChioneP3\fundos`; o menu da bandeja e a janela de
-//! configuração listam o que encontrarem lá.
+//! Os fundos ficam em `%APPDATA%\ChioneP3\fundos`; o menu da bandeja e a
+//! janela de configuração listam o que encontrarem lá. Os que o instalador
+//! traz ficam ao lado do executável e são copiados para lá na primeira vez.
 
 use std::fs;
 use std::io;
@@ -14,6 +14,9 @@ pub const DIR: &str = "fundos";
 /// O fundo com que o app abre na primeira vez, se o instalador o tiver
 /// posto na pasta de fundos. Sem ele, vale a cor sólida padrão.
 pub const FIRST: &str = "Commelo arco.gif";
+
+/// O fundo que o instalador oferece gravar na memória do display.
+pub const FIRST_STORED: &str = "Commelo nome.gif";
 
 /// Extensões de imagem animada.
 const ANIMATED_EXTENSIONS: [&str; 1] = ["gif"];

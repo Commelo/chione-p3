@@ -4,8 +4,6 @@ App leve e não oficial para o display LCD do water cooler GAMDIAS Chione P3 (P3
 
 Este projeto não é da GAMDIAS nem tem ligação com ela. É uma alternativa ao CHIONE CAST, feita por um usuário do cooler.
 
-> **Rascunho.** Este arquivo descreve o estado do código em dezembro de 2026. Ainda não há instalador nem versão publicada.
-
 ## O que faz
 
 - Mostra no display uma imagem (PNG, JPEG, WebP), um GIF animado, um vídeo ou uma cor sólida.
@@ -23,9 +21,24 @@ Este projeto não é da GAMDIAS nem tem ligação com ela. É uma alternativa ao
 - Cooler GAMDIAS Chione P3 ligado por USB (`1B80:B522`).
 - O CHIONE CAST fechado: os dois programas disputam o display.
 - Para vídeo como fundo: placa de vídeo que decodifique H.264 (o vídeo é decodificado por ela, não pela CPU).
-- Para os sensores avançados: .NET 8 e, para temperatura da CPU e sensores da placa-mãe, o driver [PawnIO](https://github.com/namazso/PawnIO) e o app rodando como administrador.
+- Para temperatura da CPU e sensores da placa-mãe: o driver [PawnIO](https://github.com/namazso/PawnIO), que o instalador oferece instalar, e o app rodando como administrador. Quem compila o código também precisa do .NET 8; o instalador já leva o que o app usa.
 
 Só foi testado no Chione P3-240U. As séries Chione M4, P5, M5 e E4 usam outros programas da GAMDIAS e não foram testadas.
+
+## Instalação
+
+Baixe o instalador (`ChioneP3Display-<versão>-instalador.exe`) na página de [releases](https://github.com/Commelo/chione-p3/releases). Ele pede administrador e oferece quatro opções, todas marcadas:
+
+- criar um atalho na área de trabalho;
+- iniciar com o Windows;
+- gravar o fundo da Commelo na memória do display, no lugar do que estiver gravado (é o que o display mostra com o app fechado);
+- instalar o driver PawnIO, com o instalador oficial dele.
+
+O app vem com alguns fundos. Na primeira vez que abre, ele os copia para a pasta de fundos do usuário. A desinstalação remove o app e a abertura com o Windows; a pasta `%APPDATA%\ChioneP3` e o PawnIO ficam.
+
+O executável não tem assinatura digital, então o Windows pode mostrar o aviso do SmartScreen ao abrir o instalador.
+
+Para montar o instalador a partir do código: Inno Setup 6, o `PawnIO_setup.exe` em `instalador\terceiros` e `powershell -ExecutionPolicy Bypass -File scripts\instalador.ps1`.
 
 ## Como usar
 
@@ -96,11 +109,6 @@ Para rodar os testes: `cargo test --workspace`.
 | `crates/chione-settings` | A janela de configurações. |
 | `crates/chionectl` | A ferramenta de diagnóstico. |
 | `sensorworker` | O processo auxiliar, em C#, com LibreHardwareMonitorLib. |
-
-## Ainda não tem
-
-- Instalador.
-- Gravar imagem na memória do display pela janela (por enquanto só pelo `chionectl store`).
 
 ## Licenças
 
